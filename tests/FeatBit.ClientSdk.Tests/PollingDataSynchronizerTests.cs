@@ -157,7 +157,7 @@ public class PollingDataSynchronizerTests
     [Fact]
     public async Task UnauthorizedIsTransientWhenSecretWasVerifiedBefore()
     {
-        // e.g. IdentifyAsync: a new synchronizer, no flags loaded yet for the new user, but the secret already worked
+        // e.g. after IdentifyAsync: a fresh synchronizer with no flags loaded yet, but the same secret already synced
         var api = new FakeGetUserFlags(() => Ok).Then(Unauthorized).Then(Unauthorized);
         var options = new FbOptionsBuilder("secret")
             .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20))

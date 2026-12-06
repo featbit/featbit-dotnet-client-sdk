@@ -67,8 +67,8 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         public event EventHandler<DataSyncStatusChangedEventArgs> StatusChanged;
 
-        /// <param name="secretVerified">true if the client has already synced successfully with this secret
-        /// (for example for a previous user), so a 401 is never treated as a wrong secret.</param>
+        /// <param name="secretVerified">true if the client's secret has already synced successfully (for example
+        /// before <c>IdentifyAsync</c> replaced the synchronizer), so a 401 is never treated as a wrong secret.</param>
         public PollingDataSynchronizer(FbOptions options, FbUser user, IMemoryStore store, bool secretVerified = false)
             : this(options, user, store, new GetUserFlags(options, user), secretVerified)
         {
@@ -287,7 +287,7 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         private PollOutcome HandleErrorResponse(int statusCode)
         {
-            // flags loaded for this user, or the secret already proven by an earlier sync (e.g. before IdentifyAsync)
+            // flags already loaded, or the secret proven by an earlier synchronizer (IdentifyAsync creates a new one)
             var synced = Initialized || _secretVerified;
 
             if (statusCode == 401 && _failFastOnUnauthorized && !synced)

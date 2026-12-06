@@ -32,7 +32,7 @@ namespace FeatBit.Sdk.Client
         private readonly IFlagTracker _flagTracker;
         private IDataSynchronizer _dataSynchronizer;
         private FbUser _user;
-        private bool _secretVerified; // the secret has synced successfully, for this or a previous user
+        private bool _secretVerified; // this client's secret has synced successfully before; survives IdentifyAsync, which replaces the synchronizer
 
         private readonly ILogger<FbClient> _logger;
 
