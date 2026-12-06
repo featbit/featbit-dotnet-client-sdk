@@ -1,0 +1,205 @@
+using FeatBit.Sdk.Client.DataSynchronizer;
+using FeatBit.Sdk.Client.Internal;
+using FeatBit.Sdk.Client.Model;
+using FeatBit.Sdk.Client.Options;
+using FeatBit.Sdk.Client.Store;
+
+namespace FeatBit.ClientSdk.Tests;
+
+public class PollingDataSynchronizerTests
+{
+    private sealed class FakeGetUserFlags : IGetUserFlags
+    {
+        private readonly Queue<Func<GetUserFlagsResponse>> _script = new();
+        private readonly Func<GetUserFlagsResponse> _fallback;
+
+        public int Calls;
+        public bool Disposed;
+
+        /// <summary>When set, RunAsync does not return until the gate is released.</summary>
+        public TaskCompletionSource<bool>? Gate;
+
+        public FakeGetUserFlags(Func<GetUserFlagsResponse> fallback) => _fallback = fallback;
+
+        public FakeGetUserFlags Then(GetUserFlagsResponse response)
+        {
+            _script.Enqueue(() => response);
+            return this;
+        }
+
+        public async Task<GetUserFlagsResponse> RunAsync(long timestamp)
+        {
+            Interlocked.Increment(ref Calls);
+            var gate = Gate;
+            if (gate != null)
+            {
+                await gate.Task;
+            }
+
+            var next = _script.Count > 0 ? _script.Dequeue() : _fallback;
+            return next();
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private static readonly GetUserFlagsResponse Ok = GetUserFlagsResponse.Ok(Array.Empty<FeatureFlag>());
+    private static readonly GetUserFlagsResponse Unauthorized = GetUserFlagsResponse.Error(401);
+
+    private static PollingDataSynchronizer Create(FakeGetUserFlags api, Action<FbOptionsBuilder>? configure = null)
+    {
+        var builder = new FbOptionsBuilder("secret")
+            .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20))
+            .PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40));
+        configure?.Invoke(builder);
+
+        return new PollingDataSynchronizer(
+            builder.Build(),
+            FbUser.Builder("u").Build(),
+            new DefaultMemoryStore(Array.Empty<FeatureFlag>()),
+            api
+        );
+    }
+
+    private static async Task Eventually(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "condition not met in time");
+            await Task.Delay(5);
+        }
+    }
+
+    [Fact]
+    public async Task UnauthorizedBeforeFirstSyncIsFatalButHttpClientSurvives()
+    {
+        var api = new FakeGetUserFlags(() => Unauthorized);
+        using var sync = Create(api);
+
+        Assert.False(await sync.StartAsync());
+        await Eventually(() => sync.Status == DataSyncStatus.Off);
+
+        Assert.False(sync.Initialized);
+        Assert.False(api.Disposed);
+        var calls = api.Calls;
+        await Task.Delay(100);
+        Assert.Equal(calls, api.Calls); // loop really stopped
+    }
+
+    [Fact]
+    public async Task UnauthorizedAfterFirstSyncIsTransientAndPollingContinues()
+    {
+        var api = new FakeGetUserFlags(() => Ok).Then(Ok).Then(Unauthorized).Then(Unauthorized);
+        using var sync = Create(api);
+        var statuses = new List<DataSyncStatus>();
+        sync.StatusChanged += (_, e) => { lock (statuses) statuses.Add(e.NewStatus); };
+
+        Assert.True(await sync.StartAsync());
+        await Eventually(() => api.Calls >= 5);
+        await Eventually(() => sync.Status == DataSyncStatus.Valid);
+
+        lock (statuses)
+        {
+            Assert.Equal(
+                new[] { DataSyncStatus.Valid, DataSyncStatus.Interrupted, DataSyncStatus.Valid },
+                statuses.Take(3)
+            );
+        }
+
+        Assert.False(api.Disposed);
+    }
+
+    [Fact]
+    public async Task StartAsyncResumesAfterFatalStop()
+    {
+        var api = new FakeGetUserFlags(() => Ok).Then(Unauthorized);
+        using var sync = Create(api);
+
+        Assert.False(await sync.StartAsync());
+        await Eventually(() => sync.Status == DataSyncStatus.Off);
+
+        Assert.True(await sync.StartAsync());
+        Assert.True(sync.Initialized);
+        Assert.Equal(DataSyncStatus.Valid, sync.Status);
+    }
+
+    [Fact]
+    public async Task FailFastCanBeDisabled()
+    {
+        var api = new FakeGetUserFlags(() => Ok).Then(Unauthorized).Then(Unauthorized);
+        using var sync = Create(api, b => b.FailFastOnUnauthorized(false));
+
+        Assert.True(await sync.StartAsync());
+        Assert.True(api.Calls >= 3);
+    }
+
+    [Fact]
+    public async Task StartAsyncWhileRunningSharesPendingStart()
+    {
+        var api = new FakeGetUserFlags(() => Ok) { Gate = new TaskCompletionSource<bool>() };
+        using var sync = Create(api);
+
+        // the first response is held back, so the start is still pending for both calls
+        var first = sync.StartAsync();
+        var second = sync.StartAsync();
+
+        Assert.Same(first, second);
+        Assert.False(first.IsCompleted);
+        Assert.Equal(1, api.Calls); // a single polling loop, a single request in flight
+
+        api.Gate.SetResult(true);
+
+        Assert.True(await first);
+        Assert.True(await second);
+    }
+
+    [Fact]
+    public async Task UnauthorizedIsTransientWhenSecretWasVerifiedBefore()
+    {
+        // e.g. after IdentifyAsync: a fresh synchronizer with no flags loaded yet, but the same secret already synced
+        var api = new FakeGetUserFlags(() => Ok).Then(Unauthorized).Then(Unauthorized);
+        var options = new FbOptionsBuilder("secret")
+            .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20))
+            .PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40))
+            .Build();
+        using var sync = new PollingDataSynchronizer(
+            options,
+            FbUser.Builder("u").Build(),
+            new DefaultMemoryStore(Array.Empty<FeatureFlag>()),
+            api,
+            secretVerified: true
+        );
+
+        Assert.True(await sync.StartAsync());
+        Assert.True(api.Calls >= 3);
+        Assert.Equal(DataSyncStatus.Valid, sync.Status);
+    }
+
+    [Fact]
+    public async Task DisposeStopsPollingAndReportsOff()
+    {
+        var api = new FakeGetUserFlags(() => Ok);
+        var sync = Create(api);
+        Assert.True(await sync.StartAsync());
+
+        sync.Dispose();
+
+        Assert.Equal(DataSyncStatus.Off, sync.Status);
+        Assert.True(api.Disposed);
+        Assert.False(await sync.StartAsync());
+    }
+
+    [Fact]
+    public async Task ServerErrorsBeforeFirstSyncKeepInitializingAndRetry()
+    {
+        var api = new FakeGetUserFlags(() => Ok)
+            .Then(GetUserFlagsResponse.Error(503))
+            .Then(GetUserFlagsResponse.Error(503));
+        using var sync = Create(api);
+
+        Assert.True(await sync.StartAsync());
+        Assert.True(api.Calls >= 3);
+        Assert.Equal(DataSyncStatus.Valid, sync.Status);
+    }
+}
