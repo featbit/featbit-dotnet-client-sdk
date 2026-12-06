@@ -1,0 +1,229 @@
+using System.Net;
+using System.Net.Sockets;
+using FeatBit.Sdk.Client;
+using FeatBit.Sdk.Client.DataSynchronizer;
+using FeatBit.Sdk.Client.Model;
+using FeatBit.Sdk.Client.Options;
+
+namespace FeatBit.ClientSdk.Tests;
+
+public class FbClientDataSyncTests
+{
+    /// <summary>Local stand-in for the evaluation server; the status code returned can be changed at any time.</summary>
+    private sealed class FakeEvalServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private int _status = 200;
+        private int _requests;
+
+        public Uri Uri { get; }
+        public int Requests => Volatile.Read(ref _requests);
+        public int Status { set => Volatile.Write(ref _status, value); }
+
+        public FakeEvalServer()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            Uri = new Uri($"http://localhost:{port}");
+            _listener.Prefixes.Add($"http://localhost:{port}/");
+            _listener.Start();
+            _ = Task.Run(Serve);
+        }
+
+        private async Task Serve()
+        {
+            while (_listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await _listener.GetContextAsync();
+                }
+                catch
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref _requests);
+                var status = Volatile.Read(ref _status);
+                ctx.Response.StatusCode = status;
+                if (status == 200)
+                {
+                    var body = System.Text.Encoding.UTF8.GetBytes("{\"data\":{\"featureFlags\":[]}}");
+                    ctx.Response.ContentType = "application/json";
+                    await ctx.Response.OutputStream.WriteAsync(body);
+                }
+
+                ctx.Response.Close();
+            }
+        }
+
+        public void Dispose() => _listener.Close();
+    }
+
+    private static FbClient CreateClient(FakeEvalServer server, Action<FbOptionsBuilder>? configure = null)
+    {
+        var builder = new FbOptionsBuilder("secret")
+            .Polling(server.Uri, TimeSpan.FromMilliseconds(20))
+            .PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40));
+        configure?.Invoke(builder);
+        var options = builder.Build();
+
+        return new FbClient(options, FbUser.Builder("u").Build());
+    }
+
+    private static async Task Eventually(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "condition not met in time");
+            await Task.Delay(5);
+        }
+    }
+
+    private static List<DataSyncStatus> Record(FbClient client)
+    {
+        var statuses = new List<DataSyncStatus>();
+        client.DataSyncStatusChanged += (_, e) =>
+        {
+            lock (statuses) statuses.Add(e.NewStatus);
+        };
+        return statuses;
+    }
+
+    private static DataSyncStatus[] Snapshot(List<DataSyncStatus> statuses)
+    {
+        lock (statuses) return statuses.ToArray();
+    }
+
+    [Fact]
+    public async Task StartAsyncAgainAfterFatalStopResumesPolling()
+    {
+        using var server = new FakeEvalServer();
+        server.Status = 401; // rejected before the first sync
+        using var client = CreateClient(server);
+        var statuses = Record(client);
+
+        // first start: fatal, the app gets false, and the client reports Off
+        Assert.False(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Off);
+        Assert.False(client.Initialized);
+
+        // the SDK does not retry by itself
+        var requests = server.Requests;
+        await Task.Delay(150);
+        Assert.Equal(requests, server.Requests);
+
+        // the server recovers; only an explicit second StartAsync resumes polling
+        server.Status = 200;
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(client.Initialized);
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await Eventually(() => server.Requests > requests + 2); // keeps polling afterwards
+
+        var seen = Snapshot(statuses);
+        Assert.Equal(DataSyncStatus.Off, seen[0]);
+        Assert.Contains(DataSyncStatus.Valid, seen);
+    }
+
+    [Fact]
+    public async Task UnauthorizedAfterFirstSyncInterruptsThenRecoversWithoutRestart()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        var statuses = Record(client);
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        // the incident: valid secret, temporary 401s
+        server.Status = 401;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Interrupted);
+        Assert.True(client.Initialized); // evaluations keep using the last known data
+
+        // keeps retrying while rejected, and does not stop
+        var requests = server.Requests;
+        await Eventually(() => server.Requests > requests + 2);
+        Assert.Equal(DataSyncStatus.Interrupted, client.DataSyncStatus);
+
+        // server recovers; no StartAsync call needed
+        server.Status = 200;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        var seen = Snapshot(statuses);
+        Assert.Equal(
+            new[] { DataSyncStatus.Valid, DataSyncStatus.Interrupted, DataSyncStatus.Valid },
+            seen
+        );
+    }
+
+    [Fact]
+    public async Task UnauthorizedBeforeFirstSyncKeepsRetryingWhenFailFastDisabled()
+    {
+        using var server = new FakeEvalServer();
+        server.Status = 401; // rejected before the first sync
+        using var client = CreateClient(server, b => b.FailFastOnUnauthorized(false));
+        var statuses = Record(client);
+
+        // no fatal stop: StartAsync just times out, and the client is still starting up
+        Assert.False(await client.StartAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Equal(DataSyncStatus.Initializing, client.DataSyncStatus);
+        Assert.False(client.Initialized);
+
+        // polling continues with backoff while rejected
+        var requests = server.Requests;
+        await Eventually(() => server.Requests > requests + 2);
+        Assert.Equal(DataSyncStatus.Initializing, client.DataSyncStatus);
+
+        // the server recovers; the client initializes by itself, no second StartAsync
+        server.Status = 200;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        Assert.True(client.Initialized);
+
+        // it never went Off or Interrupted on the way
+        Assert.Equal(new[] { DataSyncStatus.Valid }, Snapshot(statuses));
+    }
+
+    [Fact]
+    public async Task IdentifyAsyncForwardsStatusEventsFromTheNewSynchronizer()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        var statuses = Record(client);
+
+        Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        // old synchronizer's Off must not leak; the new one goes Initializing -> Valid
+        Assert.Equal(new[] { DataSyncStatus.Initializing, DataSyncStatus.Valid }, Snapshot(statuses));
+
+        // and the new synchronizer is the one reporting from now on
+        server.Status = 503;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Interrupted);
+        Assert.Equal(DataSyncStatus.Interrupted, Snapshot(statuses).Last());
+    }
+
+    [Fact]
+    public async Task DisposedClientReportsOffAndStopsPolling()
+    {
+        using var server = new FakeEvalServer();
+        var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        client.Dispose();
+
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Off);
+        await Task.Delay(100); // let any in-flight request finish
+        var requests = server.Requests;
+        await Task.Delay(150);
+        Assert.Equal(requests, server.Requests);
+    }
+}
