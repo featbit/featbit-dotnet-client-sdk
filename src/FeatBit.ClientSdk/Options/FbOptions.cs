@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using FeatBit.Sdk.Client.Model;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -54,6 +54,26 @@ namespace FeatBit.Sdk.Client.Options
         /// <value>Defaults to <see cref="NullLoggerFactory.Instance"/></value>
         public ILoggerFactory LoggerFactory { get; set; }
 
+        /// <summary>
+        /// The delay before the first retry after a failed poll. Doubles on every consecutive failure.
+        /// </summary>
+        /// <value>Defaults to 2 seconds.</value>
+        public TimeSpan RetryInitialDelay { get; set; }
+
+        /// <summary>
+        /// The upper bound of the retry delay after consecutive failed polls.
+        /// </summary>
+        /// <value>Defaults to 5 minutes.</value>
+        public TimeSpan RetryMaxDelay { get; set; }
+
+        /// <summary>
+        /// Whether an HTTP 401 received before the first successful sync stops polling for good
+        /// (a 401 at that point almost always means a wrong secret). A 401 after the first successful sync
+        /// is always treated as transient. If false, a 401 is retried with backoff at any time.
+        /// </summary>
+        /// <value>Defaults to <c>true</c>.</value>
+        public bool FailFastOnUnauthorized { get; set; }
+
         internal FbOptions(
             bool offline,
             FeatureFlag[] bootstrap,
@@ -62,7 +82,10 @@ namespace FeatBit.Sdk.Client.Options
             Uri pollingUri,
             TimeSpan pollingInterval,
             Uri eventUri,
-            ILoggerFactory loggerFactory)
+            ILoggerFactory loggerFactory,
+            TimeSpan retryInitialDelay,
+            TimeSpan retryMaxDelay,
+            bool failFastOnUnauthorized)
         {
             Offline = offline;
             Bootstrap = bootstrap;
@@ -76,6 +99,10 @@ namespace FeatBit.Sdk.Client.Options
             EventUri = eventUri;
 
             LoggerFactory = loggerFactory;
+
+            RetryInitialDelay = retryInitialDelay;
+            RetryMaxDelay = retryMaxDelay;
+            FailFastOnUnauthorized = failFastOnUnauthorized;
         }
     }
 }

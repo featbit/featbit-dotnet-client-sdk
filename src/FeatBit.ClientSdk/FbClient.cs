@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -18,6 +18,12 @@ namespace FeatBit.Sdk.Client
     public class FbClient : IFbClient
     {
         public bool Initialized => _dataSynchronizer.Initialized;
+
+        /// <inheritdoc/>
+        public DataSyncStatus DataSyncStatus => _dataSynchronizer.Status;
+
+        /// <inheritdoc/>
+        public event EventHandler<DataSyncStatusChangedEventArgs> DataSyncStatusChanged;
 
         private readonly FbOptions _options;
         private readonly IEvaluator _evaluator;
@@ -65,6 +71,23 @@ namespace FeatBit.Sdk.Client
             }
 
             _logger = _options.LoggerFactory.CreateLogger<FbClient>();
+
+            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+        }
+
+        private void OnSynchronizerStatusChanged(object sender, DataSyncStatusChangedEventArgs e)
+            => RaiseDataSyncStatusChanged(e);
+
+        private void RaiseDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
+        {
+            try
+            {
+                DataSyncStatusChanged?.Invoke(this, e);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+            }
         }
 
         /// <inheritdoc/>
@@ -105,12 +128,23 @@ namespace FeatBit.Sdk.Client
             _user = user;
 
             // dispose current data synchronizer and starts a new one
-            _dataSynchronizer.Dispose();
+            var oldSynchronizer = _dataSynchronizer;
+            oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+            oldSynchronizer.Dispose();
+
             _dataSynchronizer = _options.DataSyncMode switch
             {
                 DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store),
                 _ => new NullDataSynchronizer()
             };
+            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+
+            if (oldSynchronizer.Status != _dataSynchronizer.Status)
+            {
+                RaiseDataSyncStatusChanged(
+                    new DataSyncStatusChangedEventArgs(oldSynchronizer.Status, _dataSynchronizer.Status)
+                );
+            }
 
             try
             {
@@ -206,7 +240,12 @@ namespace FeatBit.Sdk.Client
 
         public void Dispose()
         {
-            _dataSynchronizer?.Dispose();
+            if (_dataSynchronizer != null)
+            {
+                _dataSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+                _dataSynchronizer.Dispose();
+            }
+
             _flagTracker?.Dispose();
         }
     }

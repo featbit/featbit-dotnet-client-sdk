@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using FeatBit.Sdk.Client.Model;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,6 +15,9 @@ namespace FeatBit.Sdk.Client.Options
         private TimeSpan _pollingInterval;
         private Uri _eventUri;
         private ILoggerFactory _loggerFactory;
+        private TimeSpan _retryInitialDelay;
+        private TimeSpan _retryMaxDelay;
+        private bool _failFastOnUnauthorized;
 
         public FbOptionsBuilder() : this(string.Empty)
         {
@@ -33,12 +36,16 @@ namespace FeatBit.Sdk.Client.Options
             _eventUri = new Uri("http://localhost:5100");
 
             _loggerFactory = NullLoggerFactory.Instance;
+
+            _retryInitialDelay = TimeSpan.FromSeconds(2);
+            _retryMaxDelay = TimeSpan.FromMinutes(5);
+            _failFastOnUnauthorized = true;
         }
 
         public FbOptions Build()
         {
             return new FbOptions(_offline, _bootstrap, _secret, _dataSyncMode, _pollingUri, _pollingInterval, _eventUri,
-                _loggerFactory);
+                _loggerFactory, _retryInitialDelay, _retryMaxDelay, _failFastOnUnauthorized);
         }
 
         public FbOptionsBuilder Polling(Uri pollingUri, TimeSpan? pollingInterval = null)
@@ -51,6 +58,38 @@ namespace FeatBit.Sdk.Client.Options
                 _pollingInterval = pollingInterval.Value;
             }
 
+            return this;
+        }
+
+        /// <summary>
+        /// Configures the exponential backoff applied after consecutive failed polls.
+        /// </summary>
+        /// <param name="initialDelay">the delay before the first retry; doubles on each consecutive failure</param>
+        /// <param name="maxDelay">the upper bound of the delay</param>
+        public FbOptionsBuilder PollingRetry(TimeSpan initialDelay, TimeSpan maxDelay)
+        {
+            if (initialDelay <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(initialDelay), "must be greater than zero");
+            }
+
+            if (maxDelay < initialDelay)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxDelay), "must not be less than initialDelay");
+            }
+
+            _retryInitialDelay = initialDelay;
+            _retryMaxDelay = maxDelay;
+            return this;
+        }
+
+        /// <summary>
+        /// Whether an HTTP 401 before the first successful sync stops polling for good. Defaults to true.
+        /// A 401 after the first successful sync is always retried with backoff.
+        /// </summary>
+        public FbOptionsBuilder FailFastOnUnauthorized(bool failFast)
+        {
+            _failFastOnUnauthorized = failFast;
             return this;
         }
 
