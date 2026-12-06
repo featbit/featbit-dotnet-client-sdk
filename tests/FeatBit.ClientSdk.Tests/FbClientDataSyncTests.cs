@@ -95,6 +95,16 @@ public class FbClientDataSyncTests
         return statuses;
     }
 
+    private static List<(DataSyncStatus Old, DataSyncStatus New)> RecordTransitions(FbClient client)
+    {
+        var transitions = new List<(DataSyncStatus, DataSyncStatus)>();
+        client.DataSyncStatusChanged += (_, e) =>
+        {
+            lock (transitions) transitions.Add((e.OldStatus, e.NewStatus));
+        };
+        return transitions;
+    }
+
     private static DataSyncStatus[] Snapshot(List<DataSyncStatus> statuses)
     {
         lock (statuses) return statuses.ToArray();
@@ -209,6 +219,72 @@ public class FbClientDataSyncTests
         server.Status = 503;
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Interrupted);
         Assert.Equal(DataSyncStatus.Interrupted, Snapshot(statuses).Last());
+    }
+
+    [Fact]
+    public async Task IdentifyAsyncReportsTheRealPreviousStatus()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        var transitions = RecordTransitions(client);
+        Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        // Valid -> Initializing (not Off -> Initializing), then Initializing -> Valid
+        lock (transitions)
+        {
+            Assert.Equal(
+                new[]
+                {
+                    (DataSyncStatus.Valid, DataSyncStatus.Initializing),
+                    (DataSyncStatus.Initializing, DataSyncStatus.Valid)
+                },
+                transitions
+            );
+        }
+    }
+
+    [Fact]
+    public async Task UnauthorizedOnFirstPollAfterIdentifyIsTransient()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+
+        // same secret, new user, and the server answers 401 to the new user's first polls
+        server.Status = 401;
+        Assert.False(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromMilliseconds(300)));
+        Assert.NotEqual(DataSyncStatus.Off, client.DataSyncStatus);
+
+        var requests = server.Requests;
+        await Eventually(() => server.Requests > requests + 2); // still polling, not stopped
+        Assert.NotEqual(DataSyncStatus.Off, client.DataSyncStatus);
+
+        // the server recovers and the new synchronizer loads flags by itself
+        server.Status = 200;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        Assert.True(client.Initialized);
+    }
+
+    [Fact]
+    public async Task DisposingTheClientNotifiesSubscribersOfOff()
+    {
+        using var server = new FakeEvalServer();
+        var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        var transitions = RecordTransitions(client);
+
+        client.Dispose();
+
+        lock (transitions)
+        {
+            Assert.Equal(new[] { (DataSyncStatus.Valid, DataSyncStatus.Off) }, transitions);
+        }
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using FeatBit.Sdk.Client.Internal;
@@ -25,6 +25,7 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
         private readonly TimeSpan _retryInitialDelay;
         private readonly TimeSpan _retryMaxDelay;
         private readonly bool _failFastOnUnauthorized;
+        private readonly bool _secretVerified;
         private readonly IGetUserFlags _getUserFlags;
         private readonly string _userKey;
         private readonly IMemoryStore _store;
@@ -66,13 +67,21 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         public event EventHandler<DataSyncStatusChangedEventArgs> StatusChanged;
 
-        public PollingDataSynchronizer(FbOptions options, FbUser user, IMemoryStore store)
-            : this(options, user, store, new GetUserFlags(options, user))
+        /// <param name="secretVerified">true if the client has already synced successfully with this secret
+        /// (for example for a previous user), so a 401 is never treated as a wrong secret.</param>
+        public PollingDataSynchronizer(FbOptions options, FbUser user, IMemoryStore store, bool secretVerified = false)
+            : this(options, user, store, new GetUserFlags(options, user), secretVerified)
         {
         }
 
-        internal PollingDataSynchronizer(FbOptions options, FbUser user, IMemoryStore store, IGetUserFlags getUserFlags)
+        internal PollingDataSynchronizer(
+            FbOptions options,
+            FbUser user,
+            IMemoryStore store,
+            IGetUserFlags getUserFlags,
+            bool secretVerified = false)
         {
+            _secretVerified = secretVerified;
             _pollingInterval = options.PollingInterval;
             _retryInitialDelay = options.RetryInitialDelay;
             _retryMaxDelay = options.RetryMaxDelay;
@@ -278,7 +287,8 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         private PollOutcome HandleErrorResponse(int statusCode)
         {
-            var synced = Initialized;
+            // flags loaded for this user, or the secret already proven by an earlier sync (e.g. before IdentifyAsync)
+            var synced = Initialized || _secretVerified;
 
             if (statusCode == 401 && _failFastOnUnauthorized && !synced)
             {

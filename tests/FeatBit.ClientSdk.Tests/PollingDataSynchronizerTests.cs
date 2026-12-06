@@ -16,6 +16,9 @@ public class PollingDataSynchronizerTests
         public int Calls;
         public bool Disposed;
 
+        /// <summary>When set, RunAsync does not return until the gate is released.</summary>
+        public TaskCompletionSource<bool>? Gate;
+
         public FakeGetUserFlags(Func<GetUserFlagsResponse> fallback) => _fallback = fallback;
 
         public FakeGetUserFlags Then(GetUserFlagsResponse response)
@@ -24,11 +27,17 @@ public class PollingDataSynchronizerTests
             return this;
         }
 
-        public Task<GetUserFlagsResponse> RunAsync(long timestamp)
+        public async Task<GetUserFlagsResponse> RunAsync(long timestamp)
         {
             Interlocked.Increment(ref Calls);
+            var gate = Gate;
+            if (gate != null)
+            {
+                await gate.Task;
+            }
+
             var next = _script.Count > 0 ? _script.Dequeue() : _fallback;
-            return Task.FromResult(next());
+            return next();
         }
 
         public void Dispose() => Disposed = true;
@@ -128,14 +137,43 @@ public class PollingDataSynchronizerTests
     [Fact]
     public async Task StartAsyncWhileRunningSharesPendingStart()
     {
-        var api = new FakeGetUserFlags(() => Ok);
+        var api = new FakeGetUserFlags(() => Ok) { Gate = new TaskCompletionSource<bool>() };
         using var sync = Create(api);
 
+        // the first response is held back, so the start is still pending for both calls
         var first = sync.StartAsync();
         var second = sync.StartAsync();
 
+        Assert.Same(first, second);
+        Assert.False(first.IsCompleted);
+        Assert.Equal(1, api.Calls); // a single polling loop, a single request in flight
+
+        api.Gate.SetResult(true);
+
         Assert.True(await first);
         Assert.True(await second);
+    }
+
+    [Fact]
+    public async Task UnauthorizedIsTransientWhenSecretWasVerifiedBefore()
+    {
+        // e.g. IdentifyAsync: a new synchronizer, no flags loaded yet for the new user, but the secret already worked
+        var api = new FakeGetUserFlags(() => Ok).Then(Unauthorized).Then(Unauthorized);
+        var options = new FbOptionsBuilder("secret")
+            .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20))
+            .PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40))
+            .Build();
+        using var sync = new PollingDataSynchronizer(
+            options,
+            FbUser.Builder("u").Build(),
+            new DefaultMemoryStore(Array.Empty<FeatureFlag>()),
+            api,
+            secretVerified: true
+        );
+
+        Assert.True(await sync.StartAsync());
+        Assert.True(api.Calls >= 3);
+        Assert.Equal(DataSyncStatus.Valid, sync.Status);
     }
 
     [Fact]

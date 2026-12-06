@@ -32,6 +32,7 @@ namespace FeatBit.Sdk.Client
         private readonly IFlagTracker _flagTracker;
         private IDataSynchronizer _dataSynchronizer;
         private FbUser _user;
+        private bool _secretVerified; // the secret has synced successfully, for this or a previous user
 
         private readonly ILogger<FbClient> _logger;
 
@@ -129,20 +130,24 @@ namespace FeatBit.Sdk.Client
 
             // dispose current data synchronizer and starts a new one
             var oldSynchronizer = _dataSynchronizer;
+            var previousStatus = oldSynchronizer.Status; // read before Dispose turns it into Off
+            _secretVerified |= oldSynchronizer is PollingDataSynchronizer && oldSynchronizer.Initialized;
+
+            // hide the old synchronizer's final Off: subscribers see a single previous -> new transition
             oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
             oldSynchronizer.Dispose();
 
             _dataSynchronizer = _options.DataSyncMode switch
             {
-                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store),
+                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
                 _ => new NullDataSynchronizer()
             };
             _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
 
-            if (oldSynchronizer.Status != _dataSynchronizer.Status)
+            if (previousStatus != _dataSynchronizer.Status)
             {
                 RaiseDataSyncStatusChanged(
-                    new DataSyncStatusChangedEventArgs(oldSynchronizer.Status, _dataSynchronizer.Status)
+                    new DataSyncStatusChangedEventArgs(previousStatus, _dataSynchronizer.Status)
                 );
             }
 
@@ -242,8 +247,9 @@ namespace FeatBit.Sdk.Client
         {
             if (_dataSynchronizer != null)
             {
-                _dataSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+                // dispose first so subscribers receive the final Off, then detach
                 _dataSynchronizer.Dispose();
+                _dataSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
             }
 
             _flagTracker?.Dispose();
