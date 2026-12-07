@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FeatBit.Sdk.Client.ChangeTracker;
 using FeatBit.Sdk.Client.Concurrent;
@@ -35,6 +36,7 @@ namespace FeatBit.Sdk.Client
         private bool _secretVerified; // this client's secret has synced successfully before; survives IdentifyAsync, which replaces the synchronizer
 
         private readonly ILogger<FbClient> _logger;
+        private readonly SemaphoreSlim _identifyLock = new SemaphoreSlim(1, 1); // one IdentifyAsync at a time
 
         /// <inheritdoc/>
         public IFlagTracker FlagTracker => _flagTracker;
@@ -51,10 +53,11 @@ namespace FeatBit.Sdk.Client
         {
             _options = options;
             _user = initialUser;
+            _logger = _options.LoggerFactory.CreateLogger<FbClient>();
 
             _store = new DefaultMemoryStore(_options.Bootstrap);
             _evaluator = new Evaluator(_store);
-            _flagTracker = new FlagTracker(_store);
+            _flagTracker = new FlagTracker(_store, _logger);
 
             if (_options.Offline)
             {
@@ -70,8 +73,6 @@ namespace FeatBit.Sdk.Client
                     _ => new NullDataSynchronizer()
                 };
             }
-
-            _logger = _options.LoggerFactory.CreateLogger<FbClient>();
 
             _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
         }
@@ -125,6 +126,21 @@ namespace FeatBit.Sdk.Client
 
         /// <inheritdoc/>
         public async Task<bool> IdentifyAsync(FbUser user, TimeSpan? identifyTimeout = null)
+        {
+            // Overlapping calls would each replace the synchronizer they read; the loser would be left polling
+            // for its user with nothing owning (or able to stop) it. The last call to get the lock wins.
+            await _identifyLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await IdentifyCoreAsync(user, identifyTimeout).ConfigureAwait(false);
+            }
+            finally
+            {
+                _identifyLock.Release();
+            }
+        }
+
+        private async Task<bool> IdentifyCoreAsync(FbUser user, TimeSpan? identifyTimeout)
         {
             _user = user;
 

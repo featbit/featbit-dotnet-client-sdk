@@ -253,7 +253,6 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                     return HandleErrorResponse(response.StatusCode);
                 }
 
-                _timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug(
@@ -264,10 +263,19 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                 }
 
                 var flags = response.Flags;
+                var latest = _timestamp;
                 for (var i = 0; i < flags.Length; i++)
                 {
                     _store.Upsert(flags[i]);
+                    latest = Math.Max(latest, flags[i].Timestamp);
                 }
+
+                // Advance only once the whole batch is stored: if anything above throws, the next poll asks for
+                // the same changes again instead of skipping them. The cursor is the newest flag update reported
+                // by the server (the server returns flags updated strictly after it), so client clock skew
+                // cannot hide an update. With no flags, or a server that does not send timestamps, it stays put
+                // and the next poll just repeats the same (cheap) request.
+                _timestamp = latest;
 
                 MarkSynced();
                 return PollOutcome.Success;
