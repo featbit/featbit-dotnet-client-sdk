@@ -21,6 +21,9 @@ public class FbClientDataSyncTests
 
         /// <summary>The body of every request, which identifies the user that polled.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<string> Bodies { get; } = new();
+
+        /// <summary>The path of every request.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> Paths { get; } = new();
         public int Status { set => Volatile.Write(ref _status, value); }
 
         public FakeEvalServer()
@@ -54,6 +57,8 @@ public class FbClientDataSyncTests
                 {
                     Bodies.Enqueue(await reader.ReadToEndAsync());
                 }
+
+                Paths.Enqueue(ctx.Request.Url!.AbsolutePath);
 
                 Interlocked.Increment(ref _requests);
                 var status = Volatile.Read(ref _status);
@@ -335,5 +340,18 @@ public class FbClientDataSyncTests
         var users = server.Bodies.Distinct().ToArray();
         Assert.True(server.Bodies.Count > 3, "expected the current synchronizer to keep polling");
         Assert.Single(users);
+    }
+
+    [Theory]
+    [InlineData("featbit")]
+    [InlineData("featbit/")]
+    public async Task BaseUriPathIsKeptWithOrWithoutTrailingSlash(string path)
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server, b => b.Polling(new Uri(server.Uri, path), TimeSpan.FromMilliseconds(20)));
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.All(server.Paths, p => Assert.Equal("/featbit/api/public/sdk/client/latest-all", p));
     }
 }
