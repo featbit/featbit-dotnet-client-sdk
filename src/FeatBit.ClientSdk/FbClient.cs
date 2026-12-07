@@ -116,8 +116,8 @@ namespace FeatBit.Sdk.Client
                 _logger.LogError(
                     "FbClient failed to start successfully within {StartWaitTime} milliseconds. " +
                     "This error usually indicates a connection issue with FeatBit or an invalid secret. " +
-                    "Please double-check your EnvSecret and StreamingUri configuration.",
-                    timeout
+                    "Please double-check your secret and polling URI configuration.",
+                    timeout.TotalMilliseconds
                 );
 
                 return false;
@@ -250,8 +250,11 @@ namespace FeatBit.Sdk.Client
                 return new EvalDetail<TValue>(evalResult.Reason, defaultValue);
             }
 
-            var insight = new Insight(_user, featureFlag);
-            _trackInsight.RunAsync(insight).Forget();
+            if (featureFlag.InsightsEnabled)
+            {
+                var insight = new Insight(_user, featureFlag);
+                _trackInsight.RunAsync(insight).Forget();
+            }
 
             return converter(evalResult.Value, out var typedValue)
                 ? new EvalDetail<TValue>(evalResult.Reason, typedValue)
