@@ -48,11 +48,24 @@ namespace FeatBit.Sdk.Client.Options
                 _loggerFactory, _retryInitialDelay, _retryMaxDelay, _failFastOnUnauthorized);
         }
 
+        /// <param name="pollingUri">the base URI of the evaluation server; a path without a trailing slash is
+        /// treated as if it had one</param>
+        /// <param name="pollingInterval">how often to poll; must be greater than zero</param>
         public FbOptionsBuilder Polling(Uri pollingUri, TimeSpan? pollingInterval = null)
         {
+            if (pollingUri == null)
+            {
+                throw new ArgumentNullException(nameof(pollingUri));
+            }
+
+            if (pollingInterval.HasValue && pollingInterval.Value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(pollingInterval), "must be greater than zero");
+            }
+
             _dataSyncMode = DataSyncMode.Polling;
 
-            _pollingUri = pollingUri;
+            _pollingUri = WithTrailingSlash(pollingUri);
             if (pollingInterval.HasValue)
             {
                 _pollingInterval = pollingInterval.Value;
@@ -93,10 +106,29 @@ namespace FeatBit.Sdk.Client.Options
             return this;
         }
 
+        /// <param name="eventUri">the base URI of the event endpoint; a path without a trailing slash is
+        /// treated as if it had one</param>
         public FbOptionsBuilder Event(Uri eventUri)
         {
-            _eventUri = eventUri;
+            if (eventUri == null)
+            {
+                throw new ArgumentNullException(nameof(eventUri));
+            }
+
+            _eventUri = WithTrailingSlash(eventUri);
             return this;
+        }
+
+        // Relative URLs are resolved against the last '/' of the base, so "http://host/featbit" would lose
+        // "featbit" when "api/..." is appended to it.
+        private static Uri WithTrailingSlash(Uri uri)
+        {
+            if (!uri.IsAbsoluteUri || uri.AbsolutePath.EndsWith("/", StringComparison.Ordinal))
+            {
+                return uri;
+            }
+
+            return new UriBuilder(uri) { Path = uri.AbsolutePath + "/" }.Uri;
         }
 
         public FbOptionsBuilder Offline(bool offline)
