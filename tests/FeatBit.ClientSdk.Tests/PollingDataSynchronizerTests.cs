@@ -53,11 +53,16 @@ public class PollingDataSynchronizerTests
     private static PollingDataSynchronizer Create(
         FakeGetUserFlags api,
         Action<FbOptionsBuilder>? configure = null,
-        IMemoryStore? store = null)
+        IMemoryStore? store = null,
+        bool fastRetry = true)
     {
         var builder = new FbOptionsBuilder("secret")
-            .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20))
-            .PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40));
+            .Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20));
+        if (fastRetry)
+        {
+            builder.PollingRetry(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40));
+        }
+
         configure?.Invoke(builder);
 
         return new PollingDataSynchronizer(
@@ -295,5 +300,48 @@ public class PollingDataSynchronizerTests
         await Task.Delay(150, TestContext.Current.CancellationToken);
 
         Assert.Equal(DataSyncStatus.Valid, sync.Status);
+    }
+
+    [Fact]
+    public async Task DefaultRetryDelaysAreNeverLongerThanThePollingInterval()
+    {
+        // no PollingRetry: the default 2 second backoff would otherwise be 100 times the 20 ms polling interval
+        var api = new FakeGetUserFlags(() => GetUserFlagsResponse.Error(503));
+        using var sync = Create(api, fastRetry: false);
+
+        _ = sync.StartAsync();
+
+        await Eventually(() => api.Calls >= 10);
+    }
+
+    [Fact]
+    public async Task RetryDelaysSetWithPollingRetryAreUsedAsTheyAre()
+    {
+        var api = new FakeGetUserFlags(() => GetUserFlagsResponse.Error(503));
+        using var sync = Create(api, b => b.PollingRetry(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2)), fastRetry: false);
+
+        _ = sync.StartAsync();
+        await Eventually(() => api.Calls >= 1);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, api.Calls); // the next try is 1 to 2 seconds away, not 20 ms
+    }
+
+    [Fact]
+    public async Task RetryDelaysSetDirectlyOnOptionsAreUsedAsTheyAre()
+    {
+        var api = new FakeGetUserFlags(() => GetUserFlagsResponse.Error(503));
+        var options = new FbOptionsBuilder("secret").Polling(new Uri("http://localhost:5100"), TimeSpan.FromMilliseconds(20)).Build();
+        options.RetryInitialDelay = TimeSpan.FromSeconds(2);
+        options.RetryMaxDelay = TimeSpan.FromSeconds(2);
+        using var sync = new PollingDataSynchronizer(
+            options, FbUser.Builder("u").Build(), new DefaultMemoryStore(Array.Empty<FeatureFlag>()), api
+        );
+
+        _ = sync.StartAsync();
+        await Eventually(() => api.Calls >= 1);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, api.Calls);
     }
 }

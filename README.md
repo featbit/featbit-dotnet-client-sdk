@@ -133,7 +133,9 @@ interval when initializing the SDK.
 #### Failures and retries
 
 Failed polls (non-200 responses and network errors) are retried with exponential backoff and jitter, starting at 2
-seconds and capped at 5 minutes by default. A successful poll returns to the normal polling interval.
+seconds and capped at 5 minutes by default. Unless you call `PollingRetry`, the delay is also never longer than your
+polling interval, so a failed poll is not retried later than it would be without backoff. A successful poll returns to
+the normal polling interval.
 
 An HTTP 401 is handled according to whether the client has already synced:
 
