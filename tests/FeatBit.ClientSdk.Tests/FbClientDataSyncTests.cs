@@ -24,6 +24,9 @@ public class FbClientDataSyncTests
 
         /// <summary>The path of every request.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<string> Paths { get; } = new();
+
+        /// <summary>While set, responses are held back until it is completed.</summary>
+        public TaskCompletionSource<bool>? Gate { get; set; }
         public int Status { set => Volatile.Write(ref _status, value); }
 
         public FakeEvalServer()
@@ -59,6 +62,12 @@ public class FbClientDataSyncTests
                 }
 
                 Paths.Enqueue(ctx.Request.Url!.AbsolutePath);
+
+                var gate = Gate;
+                if (gate != null)
+                {
+                    await gate.Task;
+                }
 
                 Interlocked.Increment(ref _requests);
                 var status = Volatile.Read(ref _status);
@@ -353,5 +362,64 @@ public class FbClientDataSyncTests
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
 
         Assert.All(server.Paths, p => Assert.Equal("/featbit/api/public/sdk/client/latest-all", p));
+    }
+
+    [Fact]
+    public async Task IdentifyTimeoutAlsoCoversWaitingForAnotherIdentify()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        using var client = CreateClient(server);
+
+        // the first call holds the lock for its whole (long) timeout, because the server never answers
+        var first = client.IdentifyAsync(FbUser.Builder("user-a").Build(), TimeSpan.FromSeconds(3));
+        await Eventually(() => !server.Bodies.IsEmpty);
+
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        var second = await client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromMilliseconds(300));
+        waited.Stop();
+
+        Assert.False(second);
+        Assert.True(waited.Elapsed < TimeSpan.FromSeconds(2), $"waited {waited.Elapsed}");
+
+        server.Gate.SetResult(true);
+        await first;
+        await Task.Delay(100);
+
+        // the call that timed out did not queue up to change the user later
+        Assert.DoesNotContain(server.Bodies, body => body.Contains("user-b"));
+    }
+
+    [Fact]
+    public async Task IdentifyQueuedBehindAnotherCallDoesNothingOnceTheClientIsDisposed()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        var client = CreateClient(server);
+
+        var first = client.IdentifyAsync(FbUser.Builder("user-a").Build(), TimeSpan.FromSeconds(10));
+        await Eventually(() => !server.Bodies.IsEmpty);
+        var queued = client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromSeconds(10));
+
+        client.Dispose();
+
+        // the queued call gives up at once instead of starting a synchronizer on a disposed client
+        Assert.Same(queued, await Task.WhenAny(queued, Task.Delay(TimeSpan.FromSeconds(3))));
+        Assert.False(await queued);
+        Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
+
+        server.Gate.SetResult(true);
+        await first;
+    }
+
+    [Fact]
+    public async Task ThrowingStatusSubscriberDoesNotHideChangesFromOthers()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        client.DataSyncStatusChanged += (_, _) => throw new InvalidOperationException("boom");
+        var statuses = Record(client);
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Contains(DataSyncStatus.Valid, Snapshot(statuses));
     }
 }
