@@ -269,6 +269,7 @@ namespace FeatBit.Sdk.Client
             }
 
             _flagTracker?.Dispose();
+            _trackInsight?.Dispose();
         }
     }
 }

@@ -48,7 +48,11 @@ namespace FeatBit.Sdk.Client.Internal
                 insights[0] = insight;
 
                 var payload = JsonSerializer.SerializeToUtf8Bytes(insights, DefaultSerializerOptions);
-                await PostAsync(string.Empty, payload).ConfigureAwait(false);
+                using var response = await PostAsync(string.Empty, payload).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                // the client was disposed while an evaluation was still tracking; nothing to report
             }
             catch (Exception ex)
             {

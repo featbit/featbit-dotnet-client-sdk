@@ -75,17 +75,23 @@ namespace FeatBit.Sdk.Client.Internal
             return response;
         }
 
-        private HttpClient DefaultHttpClientFactory(FbOptions options)
+        protected virtual HttpMessageHandler CreateHandler()
         {
 #if NETCOREAPP || NET6_0
-            var handler = new SocketsHttpHandler
+            return new SocketsHttpHandler
             {
                 ConnectTimeout = DefaultConnectTimeout
             };
 #else
-            var handler = new HttpClientHandler();
+            return new HttpClientHandler();
 #endif
-            var client = new HttpClient(handler, false);
+        }
+
+        private HttpClient DefaultHttpClientFactory(FbOptions options)
+        {
+            // this client is the only user of the handler, so disposing the client must dispose it too;
+            // otherwise every IdentifyAsync (which creates a new client) leaves a handler and its connections behind
+            var client = new HttpClient(CreateHandler(), true);
             client.BaseAddress = BaseAddressGetter(options);
             client.DefaultRequestHeaders.Add("Authorization", options.Secret);
             client.DefaultRequestHeaders.Add("User-Agent", HttpConstants.UserAgent);
