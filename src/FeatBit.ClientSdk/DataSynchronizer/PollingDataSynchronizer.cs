@@ -89,6 +89,13 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
             {
                 _retryMaxDelay = _retryInitialDelay;
             }
+
+            // the default backoff must not make a failed poll wait longer than a successful one would
+            if (!options.RetryConfigured)
+            {
+                _retryMaxDelay = Min(_retryMaxDelay, _pollingInterval);
+                _retryInitialDelay = Min(_retryInitialDelay, _retryMaxDelay);
+            }
             _failFastOnUnauthorized = options.FailFastOnUnauthorized;
 
             _userKey = user.Key;
@@ -98,6 +105,8 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
             _logger = options.LoggerFactory.CreateLogger<PollingDataSynchronizer>();
         }
+
+        private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
         // FbOptions can be changed after the builder validated it, and Task.Delay throws for a negative value or
         // one beyond int.MaxValue milliseconds (the limit on .NET Framework), which would end the polling loop.

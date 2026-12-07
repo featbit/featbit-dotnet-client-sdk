@@ -57,14 +57,37 @@ namespace FeatBit.Sdk.Client.Options
         /// <summary>
         /// The delay before the first retry after a failed poll. Doubles on every consecutive failure.
         /// </summary>
-        /// <value>Defaults to 2 seconds.</value>
-        public TimeSpan RetryInitialDelay { get; set; }
+        /// <value>Defaults to 2 seconds, and never more than <see cref="PollingInterval"/> unless set explicitly.</value>
+        public TimeSpan RetryInitialDelay
+        {
+            get => _retryInitialDelay;
+            set
+            {
+                _retryInitialDelay = value;
+                RetryConfigured = true;
+            }
+        }
 
         /// <summary>
         /// The upper bound of the retry delay after consecutive failed polls.
         /// </summary>
-        /// <value>Defaults to 5 minutes.</value>
-        public TimeSpan RetryMaxDelay { get; set; }
+        /// <value>Defaults to 5 minutes, and never more than <see cref="PollingInterval"/> unless set explicitly.</value>
+        public TimeSpan RetryMaxDelay
+        {
+            get => _retryMaxDelay;
+            set
+            {
+                _retryMaxDelay = value;
+                RetryConfigured = true;
+            }
+        }
+
+        // true once the retry delays were set on purpose; until then they are kept within the polling interval,
+        // so a failed poll is never retried later than it would be without backoff
+        internal bool RetryConfigured { get; private set; }
+
+        private TimeSpan _retryInitialDelay;
+        private TimeSpan _retryMaxDelay;
 
         /// <summary>
         /// Whether an HTTP 401 received before the first successful sync stops polling for good
@@ -85,6 +108,7 @@ namespace FeatBit.Sdk.Client.Options
             ILoggerFactory loggerFactory,
             TimeSpan retryInitialDelay,
             TimeSpan retryMaxDelay,
+            bool retryConfigured,
             bool failFastOnUnauthorized)
         {
             Offline = offline;
@@ -100,8 +124,9 @@ namespace FeatBit.Sdk.Client.Options
 
             LoggerFactory = loggerFactory;
 
-            RetryInitialDelay = retryInitialDelay;
-            RetryMaxDelay = retryMaxDelay;
+            _retryInitialDelay = retryInitialDelay;
+            _retryMaxDelay = retryMaxDelay;
+            RetryConfigured = retryConfigured;
             FailFastOnUnauthorized = failFastOnUnauthorized;
         }
     }
