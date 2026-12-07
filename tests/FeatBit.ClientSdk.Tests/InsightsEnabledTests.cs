@@ -99,7 +99,9 @@ public class InsightsEnabledTests
 
         Assert.False(await client.StartAsync(TimeSpan.FromMilliseconds(250)));
 
-        var message = Assert.Single(log.Errors);
+        // failed polls are logged at Error level too, depending on how fast the OS refuses the connection
+        string message;
+        lock (log.Errors) message = Assert.Single(log.Errors, e => e.Contains("failed to start successfully"));
         Assert.Contains("within 250 milliseconds", message);
         Assert.DoesNotContain("StreamingUri", message);
     }

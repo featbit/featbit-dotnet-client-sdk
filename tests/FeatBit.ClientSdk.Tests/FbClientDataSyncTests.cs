@@ -422,4 +422,59 @@ public class FbClientDataSyncTests
 
         Assert.Contains(DataSyncStatus.Valid, Snapshot(statuses));
     }
+
+    [Fact]
+    public async Task OfflineClientNeverPollsEvenAfterIdentify()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server, b => b.Offline(true));
+
+        Assert.True(await client.IdentifyAsync(FbUser.Builder("someone-else").Build()));
+        await Task.Delay(150);
+
+        Assert.Equal(0, server.Requests);
+        Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
+    }
+
+    [Fact]
+    public async Task IdentifyStartsOverUntilTheNewUserHasSynced()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        // flag values depend on the user, so the previous user's data is not served while the new one is unknown
+        server.Status = 503;
+        Assert.False(await client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromMilliseconds(300)));
+        Assert.False(client.Initialized);
+        Assert.Equal(DataSyncStatus.Initializing, client.DataSyncStatus);
+
+        server.Status = 200;
+        await Eventually(() => client.Initialized);
+        Assert.Equal(DataSyncStatus.Valid, client.DataSyncStatus);
+    }
+
+    [Fact]
+    public async Task PollingUriSetDirectlyOnOptionsKeepsItsPath()
+    {
+        using var server = new FakeEvalServer();
+        var options = new FbOptionsBuilder("secret").Polling(server.Uri, TimeSpan.FromMilliseconds(20)).Build();
+        options.PollingUri = new Uri(server.Uri, "featbit"); // bypasses the builder
+        using var client = new FbClient(options, FbUser.Builder("u").Build());
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.All(server.Paths, p => Assert.Equal("/featbit/api/public/sdk/client/latest-all", p));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5000)]
+    public void PollingIntervalSetDirectlyOnOptionsIsRejected(int milliseconds)
+    {
+        var options = new FbOptionsBuilder("secret").Polling(new Uri("http://localhost:5100")).Build();
+        options.PollingInterval = TimeSpan.FromMilliseconds(milliseconds); // bypasses the builder
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FbClient(options, FbUser.Builder("u").Build()));
+    }
 }

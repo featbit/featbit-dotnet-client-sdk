@@ -1,4 +1,5 @@
 using System;
+using FeatBit.Sdk.Client.Internal;
 using FeatBit.Sdk.Client.Model;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,7 +66,7 @@ namespace FeatBit.Sdk.Client.Options
 
             _dataSyncMode = DataSyncMode.Polling;
 
-            _pollingUri = WithTrailingSlash(pollingUri);
+            _pollingUri = pollingUri.WithTrailingSlash();
             if (pollingInterval.HasValue)
             {
                 _pollingInterval = pollingInterval.Value;
@@ -115,21 +116,10 @@ namespace FeatBit.Sdk.Client.Options
                 throw new ArgumentNullException(nameof(eventUri));
             }
 
-            _eventUri = WithTrailingSlash(eventUri);
+            _eventUri = eventUri.WithTrailingSlash();
             return this;
         }
 
-        // Relative URLs are resolved against the last '/' of the base, so "http://host/featbit" would lose
-        // "featbit" when "api/..." is appended to it.
-        private static Uri WithTrailingSlash(Uri uri)
-        {
-            if (!uri.IsAbsoluteUri || uri.AbsolutePath.EndsWith("/", StringComparison.Ordinal))
-            {
-                return uri;
-            }
-
-            return new UriBuilder(uri) { Path = uri.AbsolutePath + "/" }.Uri;
-        }
 
         public FbOptionsBuilder Offline(bool offline)
         {

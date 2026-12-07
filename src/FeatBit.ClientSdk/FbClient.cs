@@ -163,6 +163,21 @@ namespace FeatBit.Sdk.Client
             }
         }
 
+        private IDataSynchronizer CreateSynchronizer()
+        {
+            // an offline client never talks to FeatBit, however often it identifies
+            if (_options.Offline)
+            {
+                return new NullDataSynchronizer();
+            }
+
+            return _options.DataSyncMode switch
+            {
+                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
+                _ => new NullDataSynchronizer()
+            };
+        }
+
         private async Task<bool> IdentifyCoreAsync(FbUser user, TimeSpan timeout)
         {
             IDataSynchronizer synchronizer;
@@ -188,11 +203,7 @@ namespace FeatBit.Sdk.Client
                 oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
                 oldSynchronizer.Dispose();
 
-                synchronizer = _dataSynchronizer = _options.DataSyncMode switch
-                {
-                    DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
-                    _ => new NullDataSynchronizer()
-                };
+                synchronizer = _dataSynchronizer = CreateSynchronizer();
                 synchronizer.StatusChanged += OnSynchronizerStatusChanged;
 
                 if (previousStatus != synchronizer.Status)

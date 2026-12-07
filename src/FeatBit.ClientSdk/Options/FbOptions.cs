@@ -37,9 +37,9 @@ namespace FeatBit.Sdk.Client.Options
         public Uri PollingUri { get; set; }
 
         /// <summary>
-        /// The polling interval in milliseconds.
+        /// The time between polls. Must be greater than zero.
         /// </summary>
-        /// <value>Defaults to 0.</value>
+        /// <value>Defaults to 5 minutes.</value>
         public TimeSpan PollingInterval { get; set; }
 
         /// <summary>
