@@ -36,7 +36,7 @@ namespace FeatBit.Sdk.Client.Internal
         }
 
         protected override Func<FbOptions, Uri> BaseAddressGetter => options => new Uri(
-            options.EventUri,
+            options.EventUri.WithTrailingSlash(),
             "api/public/insight/track"
         );
 

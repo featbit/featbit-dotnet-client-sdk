@@ -40,7 +40,7 @@ namespace FeatBit.Sdk.Client.Internal
         private readonly byte[] _payload;
 
         protected override Func<FbOptions, Uri> BaseAddressGetter => options => new Uri(
-            options.PollingUri,
+            options.PollingUri.WithTrailingSlash(),
             "api/public/sdk/client/latest-all"
         );
 

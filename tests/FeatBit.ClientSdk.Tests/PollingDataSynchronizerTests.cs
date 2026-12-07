@@ -283,4 +283,17 @@ public class PollingDataSynchronizerTests
 
         lock (statuses) Assert.Contains(DataSyncStatus.Valid, statuses);
     }
+
+    [Fact]
+    public async Task PollingIntervalBeyondTheDelayLimitDoesNotEndTheLoop()
+    {
+        // Task.Delay cannot wait this long; it used to throw and take the polling loop (and the data sync) down
+        var api = new FakeGetUserFlags(() => Ok);
+        using var sync = Create(api, b => b.Polling(new Uri("http://localhost:5100"), TimeSpan.FromDays(60)));
+
+        Assert.True(await sync.StartAsync());
+        await Task.Delay(150);
+
+        Assert.Equal(DataSyncStatus.Valid, sync.Status);
+    }
 }

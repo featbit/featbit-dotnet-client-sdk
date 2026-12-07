@@ -16,6 +16,8 @@ namespace FeatBit.Sdk.Client
         /// <remarks>
         /// This stays true if later syncs fail; the client then keeps evaluating against the last known data.
         /// Use <see cref="DataSyncStatus"/> to detect that the data is no longer being updated.
+        /// <see cref="IdentifyAsync(FbUser, TimeSpan?)"/> starts over: flag values depend on the user, so this is
+        /// false again, and evaluations return their default values, until the new user's first sync succeeds.
         /// </remarks>
         /// <value>true if the client is ready</value>
         bool Initialized { get; }

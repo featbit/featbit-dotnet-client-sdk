@@ -82,9 +82,13 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
             bool secretVerified = false)
         {
             _secretVerified = secretVerified;
-            _pollingInterval = options.PollingInterval;
-            _retryInitialDelay = options.RetryInitialDelay;
-            _retryMaxDelay = options.RetryMaxDelay;
+            _pollingInterval = ValidDelay(options.PollingInterval, nameof(options.PollingInterval));
+            _retryInitialDelay = ValidDelay(options.RetryInitialDelay, nameof(options.RetryInitialDelay));
+            _retryMaxDelay = ValidDelay(options.RetryMaxDelay, nameof(options.RetryMaxDelay));
+            if (_retryMaxDelay < _retryInitialDelay)
+            {
+                _retryMaxDelay = _retryInitialDelay;
+            }
             _failFastOnUnauthorized = options.FailFastOnUnauthorized;
 
             _userKey = user.Key;
@@ -93,6 +97,19 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
             _getUserFlags = getUserFlags;
 
             _logger = options.LoggerFactory.CreateLogger<PollingDataSynchronizer>();
+        }
+
+        // FbOptions can be changed after the builder validated it, and Task.Delay throws for a negative value or
+        // one beyond int.MaxValue milliseconds (the limit on .NET Framework), which would end the polling loop.
+        private static TimeSpan ValidDelay(TimeSpan value, string name)
+        {
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(name, value, "must be greater than zero");
+            }
+
+            var max = TimeSpan.FromMilliseconds(int.MaxValue);
+            return value > max ? max : value;
         }
 
         public Task<bool> StartAsync()
@@ -274,7 +291,7 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                 // the same changes again instead of skipping them. The cursor is the newest flag update reported
                 // by the server (the server returns flags updated strictly after it), so client clock skew
                 // cannot hide an update. With no flags, or a server that does not send timestamps, it stays put
-                // and the next poll just repeats the same (cheap) request.
+                // and the next poll repeats the same request (a full sync, in the no-timestamp case).
                 _timestamp = latest;
 
                 MarkSynced();
