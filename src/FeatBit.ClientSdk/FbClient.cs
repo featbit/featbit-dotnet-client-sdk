@@ -153,9 +153,11 @@ namespace FeatBit.Sdk.Client
 
             try
             {
-                var remaining = timeout - waited.Elapsed;
-                return await IdentifyCoreAsync(user, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero)
-                    .ConfigureAwait(false);
+                // what is left of the deadline; an infinite timeout stays infinite
+                var remaining = timeout == Timeout.InfiniteTimeSpan
+                    ? timeout
+                    : TimeSpan.FromTicks(Math.Max(0, (timeout - waited.Elapsed).Ticks));
+                return await IdentifyCoreAsync(user, remaining).ConfigureAwait(false);
             }
             finally
             {

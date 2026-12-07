@@ -477,4 +477,20 @@ public class FbClientDataSyncTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new FbClient(options, FbUser.Builder("u").Build()));
     }
+
+    [Fact]
+    public async Task InfiniteIdentifyTimeoutWaitsForTheSync()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        using var client = CreateClient(server);
+
+        var identify = client.IdentifyAsync(FbUser.Builder("user-a").Build(), Timeout.InfiniteTimeSpan);
+        await Eventually(() => !server.Bodies.IsEmpty);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        Assert.False(identify.IsCompleted); // it used to give up at once, as if the timeout were zero
+
+        server.Gate.SetResult(true);
+        Assert.True(await identify);
+    }
 }
