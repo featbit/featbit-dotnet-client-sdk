@@ -1,6 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FeatBit.Sdk.Client.ChangeTracker;
 using FeatBit.Sdk.Client.Concurrent;
@@ -19,6 +21,12 @@ namespace FeatBit.Sdk.Client
     {
         public bool Initialized => _dataSynchronizer.Initialized;
 
+        /// <inheritdoc/>
+        public DataSyncStatus DataSyncStatus => _dataSynchronizer.Status;
+
+        /// <inheritdoc/>
+        public event EventHandler<DataSyncStatusChangedEventArgs> DataSyncStatusChanged;
+
         private readonly FbOptions _options;
         private readonly IEvaluator _evaluator;
         private readonly IMemoryStore _store;
@@ -26,8 +34,12 @@ namespace FeatBit.Sdk.Client
         private readonly IFlagTracker _flagTracker;
         private IDataSynchronizer _dataSynchronizer;
         private FbUser _user;
+        private bool _secretVerified; // this client's secret has synced successfully before; survives IdentifyAsync, which replaces the synchronizer
 
         private readonly ILogger<FbClient> _logger;
+        private readonly SemaphoreSlim _identifyLock = new SemaphoreSlim(1, 1); // one IdentifyAsync at a time
+        private readonly object _stateLock = new object(); // guards swapping and disposing _dataSynchronizer
+        private bool _disposed; // guarded by _stateLock
 
         /// <inheritdoc/>
         public IFlagTracker FlagTracker => _flagTracker;
@@ -44,10 +56,11 @@ namespace FeatBit.Sdk.Client
         {
             _options = options;
             _user = initialUser;
+            _logger = _options.LoggerFactory.CreateLogger<FbClient>();
 
             _store = new DefaultMemoryStore(_options.Bootstrap);
             _evaluator = new Evaluator(_store);
-            _flagTracker = new FlagTracker(_store);
+            _flagTracker = new FlagTracker(_store, _logger);
 
             if (_options.Offline)
             {
@@ -64,7 +77,32 @@ namespace FeatBit.Sdk.Client
                 };
             }
 
-            _logger = _options.LoggerFactory.CreateLogger<FbClient>();
+            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+        }
+
+        private void OnSynchronizerStatusChanged(object sender, DataSyncStatusChangedEventArgs e)
+            => RaiseDataSyncStatusChanged(e);
+
+        private void RaiseDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
+        {
+            var handler = DataSyncStatusChanged;
+            if (handler == null)
+            {
+                return;
+            }
+
+            // one delegate call per subscriber, so a throwing subscriber cannot hide the change from the others
+            foreach (var subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((EventHandler<DataSyncStatusChangedEventArgs>)subscriber)(this, e);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+                }
+            }
         }
 
         /// <inheritdoc/>
@@ -91,8 +129,8 @@ namespace FeatBit.Sdk.Client
                 _logger.LogError(
                     "FbClient failed to start successfully within {StartWaitTime} milliseconds. " +
                     "This error usually indicates a connection issue with FeatBit or an invalid secret. " +
-                    "Please double-check your EnvSecret and StreamingUri configuration.",
-                    timeout
+                    "Please double-check your secret and polling URI configuration.",
+                    timeout.TotalMilliseconds
                 );
 
                 return false;
@@ -102,20 +140,89 @@ namespace FeatBit.Sdk.Client
         /// <inheritdoc/>
         public async Task<bool> IdentifyAsync(FbUser user, TimeSpan? identifyTimeout = null)
         {
-            _user = user;
+            var timeout = identifyTimeout ?? TimeSpan.FromSeconds(3);
+            var waited = Stopwatch.StartNew();
 
-            // dispose current data synchronizer and starts a new one
-            _dataSynchronizer.Dispose();
-            _dataSynchronizer = _options.DataSyncMode switch
+            // Overlapping calls would each replace the synchronizer they read; the loser would be left polling
+            // for its user with nothing owning (or able to stop) it. The last call to get the lock wins.
+            // The timeout covers the wait for the lock too, and a call that times out here never changes the user.
+            if (!await _identifyLock.WaitAsync(timeout).ConfigureAwait(false))
             {
-                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store),
-                _ => new NullDataSynchronizer()
-            };
+                return false;
+            }
 
             try
             {
-                var timeout = identifyTimeout ?? TimeSpan.FromSeconds(3);
-                var success = await _dataSynchronizer.StartAsync().WithTimeout(timeout).ConfigureAwait(false);
+                // what is left of the deadline; an infinite timeout stays infinite
+                var remaining = timeout == Timeout.InfiniteTimeSpan
+                    ? timeout
+                    : TimeSpan.FromTicks(Math.Max(0, (timeout - waited.Elapsed).Ticks));
+                return await IdentifyCoreAsync(user, remaining).ConfigureAwait(false);
+            }
+            finally
+            {
+                _identifyLock.Release();
+            }
+        }
+
+        private IDataSynchronizer CreateSynchronizer()
+        {
+            // an offline client never talks to FeatBit, however often it identifies
+            if (_options.Offline)
+            {
+                return new NullDataSynchronizer();
+            }
+
+            return _options.DataSyncMode switch
+            {
+                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
+                _ => new NullDataSynchronizer()
+            };
+        }
+
+        private async Task<bool> IdentifyCoreAsync(FbUser user, TimeSpan timeout)
+        {
+            IDataSynchronizer synchronizer;
+            DataSyncStatusChangedEventArgs change = null;
+
+            // synchronous and short: Dispose takes the same lock, so a client being disposed is never given a
+            // new synchronizer (a call that was queued behind another one sees _disposed and gives up)
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                _user = user;
+
+                // dispose current data synchronizer and starts a new one
+                var oldSynchronizer = _dataSynchronizer;
+                var previousStatus = oldSynchronizer.Status; // read before Dispose turns it into Off
+                _secretVerified |= oldSynchronizer is PollingDataSynchronizer && oldSynchronizer.Initialized;
+
+                // hide the old synchronizer's final Off: subscribers see a single previous -> new transition
+                oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+                oldSynchronizer.Dispose();
+
+                synchronizer = _dataSynchronizer = CreateSynchronizer();
+                synchronizer.StatusChanged += OnSynchronizerStatusChanged;
+
+                if (previousStatus != synchronizer.Status)
+                {
+                    change = new DataSyncStatusChangedEventArgs(previousStatus, synchronizer.Status);
+                }
+            }
+
+            // subscribers run outside the lock
+            if (change != null)
+            {
+                RaiseDataSyncStatusChanged(change);
+            }
+
+            try
+            {
+                var success = await synchronizer.StartAsync().WithTimeout(timeout).ConfigureAwait(false);
 
                 // track user insight
                 var insight = new Insight(_user);
@@ -195,8 +302,11 @@ namespace FeatBit.Sdk.Client
                 return new EvalDetail<TValue>(evalResult.Reason, defaultValue);
             }
 
-            var insight = new Insight(_user, featureFlag);
-            _trackInsight.RunAsync(insight).Forget();
+            if (featureFlag.InsightsEnabled)
+            {
+                var insight = new Insight(_user, featureFlag);
+                _trackInsight.RunAsync(insight).Forget();
+            }
 
             return converter(evalResult.Value, out var typedValue)
                 ? new EvalDetail<TValue>(evalResult.Reason, typedValue)
@@ -206,8 +316,27 @@ namespace FeatBit.Sdk.Client
 
         public void Dispose()
         {
-            _dataSynchronizer?.Dispose();
+            IDataSynchronizer synchronizer;
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                synchronizer = _dataSynchronizer;
+            }
+
+            if (synchronizer != null)
+            {
+                // dispose first so subscribers receive the final Off, then detach
+                synchronizer.Dispose();
+                synchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+            }
+
             _flagTracker?.Dispose();
+            _trackInsight?.Dispose();
         }
     }
 }

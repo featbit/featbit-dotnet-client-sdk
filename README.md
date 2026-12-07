@@ -128,8 +128,72 @@ flagTracker.Subscribe(flagKey, @event =>
 ### Data Synchronization
 
 Currently, the client-side SDK uses polling mode to synchronize data with the FeatBit server. You can set the polling
-interval when initializing the SDK. The SDK also provides a method to manually synchronize data to keep the data up to
-date in custom scenarios.
+interval when initializing the SDK.
+
+#### Failures and retries
+
+Failed polls (non-200 responses and network errors) are retried with exponential backoff and jitter, starting at 2
+seconds and capped at 5 minutes by default. Unless you call `PollingRetry`, the delay is also never longer than your
+polling interval, so a failed poll is not retried later than it would be without backoff. A successful poll returns to
+the normal polling interval.
+
+An HTTP 401 is handled according to whether the client has already synced:
+
+- **Before the first successful sync**, a 401 almost always means a wrong environment secret. The SDK stops polling,
+  `StartAsync()` returns `false`, and the [status](#monitoring-data-sync-status) becomes `Off`.
+- **After a successful sync**, a 401 is treated as transient (for example, a temporary server-side problem). The SDK
+  logs it and keeps polling with backoff, and recovers by itself when the server does.
+
+`FbClient.Initialized` becomes `true` after the first successful sync and stays `true` if later syncs fail, so
+evaluations keep using the last known data. Use `DataSyncStatus` to detect that the data is no longer being updated.
+
+`IdentifyAsync` starts over for the new user: flag values depend on the user, so `Initialized` is `false` again, and
+evaluations return their default values, until the new user's first sync succeeds.
+
+You can tune this behavior in the options:
+
+```csharp
+var options = new FbOptionsBuilder(secret)
+    .Polling(new Uri("https://app-eval.featbit.co"), TimeSpan.FromMinutes(5))
+    // delay before the first retry (doubles on each consecutive failure), and the upper bound
+    .PollingRetry(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(5))
+    // default: true. Set to false to also retry a 401 received before the first successful sync.
+    .FailFastOnUnauthorized(true)
+    .Build();
+```
+
+#### Monitoring data sync status
+
+`client.DataSyncStatus` reports the state of the connection to FeatBit:
+
+| Status         | Meaning                                                                                                                                   |
+|----------------|-------------------------------------------------------------------------------------------------------------------------------------------|
+| `Initializing` | Polling is running but has not completed a first successful sync.                                                                         |
+| `Valid`        | The last sync succeeded; flag data is up to date.                                                                                         |
+| `Interrupted`  | The client has synced before, but the latest attempt failed. It keeps using the last known data and keeps retrying.                       |
+| `Off`          | No data is being synchronized: offline mode, the client was disposed, or polling stopped (for example, a rejected secret before the first sync). |
+
+Subscribe to `DataSyncStatusChanged` to be notified of changes. Handlers are invoked on an arbitrary thread, so avoid
+blocking in them.
+
+```csharp
+client.DataSyncStatusChanged += (_, e) =>
+    Console.WriteLine($"Data sync status: {e.OldStatus} -> {e.NewStatus}");
+```
+
+When polling stops (`Off`), the SDK does not restart on its own. Call `StartAsync()` again to resume polling; this
+helps when the failure was temporary, such as the server being unavailable at launch. It cannot fix a wrong secret,
+because options are fixed when the client is created. In that case, create a new client with the correct secret.
+
+```csharp
+client.DataSyncStatusChanged += (_, e) =>
+{
+    if (e.NewStatus == DataSyncStatus.Off)
+    {
+        // alert, or retry StartAsync() later with a delay and a limit on attempts
+    }
+};
+```
 
 ### FbClient
 

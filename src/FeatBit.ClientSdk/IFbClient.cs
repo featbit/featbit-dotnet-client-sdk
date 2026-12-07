@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using FeatBit.Sdk.Client.ChangeTracker;
+using FeatBit.Sdk.Client.DataSynchronizer;
 using FeatBit.Sdk.Client.Evaluation;
 using FeatBit.Sdk.Client.Model;
 
@@ -10,10 +11,28 @@ namespace FeatBit.Sdk.Client
     public interface IFbClient : IDisposable
     {
         /// <summary>
-        /// Indicates whether the client is ready to be used.
+        /// Indicates whether the client has received flag data at least once.
         /// </summary>
+        /// <remarks>
+        /// This stays true if later syncs fail; the client then keeps evaluating against the last known data.
+        /// Use <see cref="DataSyncStatus"/> to detect that the data is no longer being updated.
+        /// <see cref="IdentifyAsync(FbUser, TimeSpan?)"/> starts over: flag values depend on the user, so this is
+        /// false again, and evaluations return their default values, until the new user's first sync succeeds.
+        /// </remarks>
         /// <value>true if the client is ready</value>
         bool Initialized { get; }
+
+        /// <summary>
+        /// The current state of the data synchronization with FeatBit.
+        /// </summary>
+        DataSyncStatus DataSyncStatus { get; }
+
+        /// <summary>
+        /// Raised whenever <see cref="DataSyncStatus"/> changes, for example when polling becomes
+        /// <see cref="DataSyncStatus.Interrupted"/> or stops (<see cref="DataSyncStatus.Off"/>).
+        /// Handlers are invoked on an arbitrary thread.
+        /// </summary>
+        event EventHandler<DataSyncStatusChangedEventArgs> DataSyncStatusChanged;
 
         /// <summary>
         /// Get the flag tracker to subscribe flag changes.
@@ -21,7 +40,8 @@ namespace FeatBit.Sdk.Client
         IFlagTracker FlagTracker { get; }
 
         /// <summary>
-        /// Starts FbClient and waits for the client to be ready.
+        /// Starts FbClient and waits for the client to be ready. Calling it again after polling stopped
+        /// (<see cref="DataSyncStatus.Off"/>) resumes polling.
         /// </summary>
         /// <param name="startTimeout">the maximum time to wait for the client to start, defaults to 3 seconds if not provided</param>
         /// <returns>true if the client is successfully started within the timeout</returns>
