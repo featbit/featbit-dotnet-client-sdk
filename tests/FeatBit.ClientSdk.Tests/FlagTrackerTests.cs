@@ -126,7 +126,7 @@ public class FlagTrackerTests
                 tracker.Unsubscribe(Noop);
                 tracker.Unsubscribe("f", Noop);
             }
-        });
+        }, TestContext.Current.CancellationToken);
 
         var ex = Record.Exception(() =>
         {

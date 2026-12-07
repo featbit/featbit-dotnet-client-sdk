@@ -19,7 +19,9 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '6.0.x'
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Restore Packages
         run: dotnet restore src/FeatBit.ClientSdk/FeatBit.ClientSdk.csproj
@@ -28,7 +30,7 @@ jobs:
         run: dotnet build src/FeatBit.ClientSdk/FeatBit.ClientSdk.csproj -c Release --no-restore
 
       - name: Run Tests
-        run: dotnet test tests/FeatBit.ClientSdk.Tests/FeatBit.ClientSdk.Tests.csproj -v normal -c Release
+        run: dotnet test --project tests/FeatBit.ClientSdk.Tests/FeatBit.ClientSdk.Tests.csproj -c Release
 
       - name: Set Version Variable
         env:

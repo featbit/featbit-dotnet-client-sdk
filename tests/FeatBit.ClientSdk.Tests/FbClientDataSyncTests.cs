@@ -147,7 +147,7 @@ public class FbClientDataSyncTests
 
         // the SDK does not retry by itself
         var requests = server.Requests;
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
         Assert.Equal(requests, server.Requests);
 
         // the server recovers; only an explicit second StartAsync resumes polling
@@ -319,9 +319,9 @@ public class FbClientDataSyncTests
         client.Dispose();
 
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Off);
-        await Task.Delay(100); // let any in-flight request finish
+        await Task.Delay(100, TestContext.Current.CancellationToken); // let any in-flight request finish
         var requests = server.Requests;
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
         Assert.Equal(requests, server.Requests);
     }
 
@@ -342,9 +342,9 @@ public class FbClientDataSyncTests
         }
 
         // once the dust settles every request must come from the single current synchronizer
-        await Task.Delay(100);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
         while (server.Bodies.TryDequeue(out _)) { }
-        await Task.Delay(300);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
 
         var users = server.Bodies.Distinct().ToArray();
         Assert.True(server.Bodies.Count > 3, "expected the current synchronizer to keep polling");
@@ -383,7 +383,7 @@ public class FbClientDataSyncTests
 
         server.Gate.SetResult(true);
         await first;
-        await Task.Delay(100);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
 
         // the call that timed out did not queue up to change the user later
         Assert.DoesNotContain(server.Bodies, body => body.Contains("user-b"));
@@ -402,7 +402,7 @@ public class FbClientDataSyncTests
         client.Dispose();
 
         // the queued call gives up at once instead of starting a synchronizer on a disposed client
-        Assert.Same(queued, await Task.WhenAny(queued, Task.Delay(TimeSpan.FromSeconds(3))));
+        Assert.Same(queued, await Task.WhenAny(queued, Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken)));
         Assert.False(await queued);
         Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
 
@@ -430,7 +430,7 @@ public class FbClientDataSyncTests
         using var client = CreateClient(server, b => b.Offline(true));
 
         Assert.True(await client.IdentifyAsync(FbUser.Builder("someone-else").Build()));
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
 
         Assert.Equal(0, server.Requests);
         Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
