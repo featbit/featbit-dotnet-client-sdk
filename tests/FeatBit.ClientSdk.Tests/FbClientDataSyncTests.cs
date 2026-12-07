@@ -18,6 +18,9 @@ public class FbClientDataSyncTests
 
         public Uri Uri { get; }
         public int Requests => Volatile.Read(ref _requests);
+
+        /// <summary>The body of every request, which identifies the user that polled.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> Bodies { get; } = new();
         public int Status { set => Volatile.Write(ref _status, value); }
 
         public FakeEvalServer()
@@ -45,6 +48,11 @@ public class FbClientDataSyncTests
                 catch
                 {
                     return;
+                }
+
+                using (var reader = new StreamReader(ctx.Request.InputStream))
+                {
+                    Bodies.Enqueue(await reader.ReadToEndAsync());
                 }
 
                 Interlocked.Increment(ref _requests);
@@ -301,5 +309,31 @@ public class FbClientDataSyncTests
         var requests = server.Requests;
         await Task.Delay(150);
         Assert.Equal(requests, server.Requests);
+    }
+
+    [Fact]
+    public async Task ConcurrentIdentifyLeavesOnlyOneSynchronizerPolling()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        // overlapping calls used to each replace the synchronizer they had read, orphaning one of them
+        for (var round = 0; round < 5; round++)
+        {
+            var calls = Enumerable.Range(0, 4)
+                .Select(i => Task.Run(() => client.IdentifyAsync(FbUser.Builder($"user-{round}-{i}").Build(), TimeSpan.FromSeconds(5))))
+                .ToArray();
+            await Task.WhenAll(calls);
+        }
+
+        // once the dust settles every request must come from the single current synchronizer
+        await Task.Delay(100);
+        while (server.Bodies.TryDequeue(out _)) { }
+        await Task.Delay(300);
+
+        var users = server.Bodies.Distinct().ToArray();
+        Assert.True(server.Bodies.Count > 3, "expected the current synchronizer to keep polling");
+        Assert.Single(users);
     }
 }

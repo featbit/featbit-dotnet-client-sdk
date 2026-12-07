@@ -1,5 +1,8 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using FeatBit.Sdk.Client.Store;
+using Microsoft.Extensions.Logging;
 
 namespace FeatBit.Sdk.Client.ChangeTracker
 {
@@ -8,6 +11,7 @@ namespace FeatBit.Sdk.Client.ChangeTracker
     internal class FlagTracker : IFlagTracker
     {
         private readonly IMemoryStore _store;
+        private readonly ILogger _logger;
 
         private readonly object _subscriberLock = new object();
         internal readonly List<Subscriber> Subscribers = new List<Subscriber>();
@@ -16,9 +20,10 @@ namespace FeatBit.Sdk.Client.ChangeTracker
         internal readonly Dictionary<string, List<Subscriber>> KeyedSubscribers =
             new Dictionary<string, List<Subscriber>>();
 
-        public FlagTracker(IMemoryStore store)
+        public FlagTracker(IMemoryStore store, ILogger logger = null)
         {
             _store = store;
+            _logger = logger;
             store.FlagValueChanged += HandleFlagValueChangedEvent;
         }
 
@@ -69,26 +74,61 @@ namespace FeatBit.Sdk.Client.ChangeTracker
             }
         }
 
+        // Runs on the polling thread. Subscribers come from application code, so a failing one must not stop the
+        // others or abort the sync that raised the event, and the lists may change while we are notifying.
         private void HandleFlagValueChangedEvent(object sender, FlagValueChangedEvent theEvent)
         {
-            foreach (var subscriber in Subscribers)
+            Subscriber[] subscribers;
+            lock (_subscriberLock)
             {
-                subscriber.Invoke(theEvent);
+                subscribers = Subscribers.ToArray();
             }
 
-            if (KeyedSubscribers.TryGetValue(theEvent.Key, out var keyedSubscribers))
+            Subscriber[] keyedSubscribers = null;
+            lock (_keyedSubscriberLock)
             {
-                foreach (var subscriber in keyedSubscribers)
+                if (KeyedSubscribers.TryGetValue(theEvent.Key, out var list))
+                {
+                    keyedSubscribers = list.ToArray();
+                }
+            }
+
+            Notify(subscribers, theEvent);
+            Notify(keyedSubscribers, theEvent);
+        }
+
+        private void Notify(Subscriber[] subscribers, FlagValueChangedEvent theEvent)
+        {
+            if (subscribers == null)
+            {
+                return;
+            }
+
+            foreach (var subscriber in subscribers)
+            {
+                try
                 {
                     subscriber.Invoke(theEvent);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "A flag change subscriber threw an exception for flag {FlagKey}.", theEvent.Key);
                 }
             }
         }
 
         public void Dispose()
         {
-            Subscribers.Clear();
-            KeyedSubscribers.Clear();
+            lock (_subscriberLock)
+            {
+                Subscribers.Clear();
+            }
+
+            lock (_keyedSubscriberLock)
+            {
+                KeyedSubscribers.Clear();
+            }
+
             _store.FlagValueChanged -= HandleFlagValueChangedEvent;
         }
     }
