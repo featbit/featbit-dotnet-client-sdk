@@ -269,4 +269,18 @@ public class PollingDataSynchronizerTests
         Assert.Equal(new long[] { 0, 0 }, api.Timestamps.Take(2));
         Assert.NotNull(store.Get("a"));
     }
+
+    [Fact]
+    public async Task ThrowingStatusSubscriberDoesNotHideChangesFromOthers()
+    {
+        var api = new FakeGetUserFlags(() => Ok);
+        using var sync = Create(api);
+        sync.StatusChanged += (_, _) => throw new InvalidOperationException("boom");
+        var statuses = new List<DataSyncStatus>();
+        sync.StatusChanged += (_, e) => { lock (statuses) statuses.Add(e.NewStatus); };
+
+        Assert.True(await sync.StartAsync());
+
+        lock (statuses) Assert.Contains(DataSyncStatus.Valid, statuses);
+    }
 }

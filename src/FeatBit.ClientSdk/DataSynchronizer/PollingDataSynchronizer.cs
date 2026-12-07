@@ -389,13 +389,17 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                 return;
             }
 
-            try
+            var args = new DataSyncStatusChangedEventArgs(oldStatus, newStatus);
+            foreach (var subscriber in handler.GetInvocationList())
             {
-                handler(this, new DataSyncStatusChangedEventArgs(oldStatus, newStatus));
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+                try
+                {
+                    ((EventHandler<DataSyncStatusChangedEventArgs>)subscriber)(this, args);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+                }
             }
         }
 

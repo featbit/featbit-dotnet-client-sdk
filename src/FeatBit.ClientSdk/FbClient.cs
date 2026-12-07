@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,6 +38,8 @@ namespace FeatBit.Sdk.Client
 
         private readonly ILogger<FbClient> _logger;
         private readonly SemaphoreSlim _identifyLock = new SemaphoreSlim(1, 1); // one IdentifyAsync at a time
+        private readonly object _stateLock = new object(); // guards swapping and disposing _dataSynchronizer
+        private bool _disposed; // guarded by _stateLock
 
         /// <inheritdoc/>
         public IFlagTracker FlagTracker => _flagTracker;
@@ -82,13 +85,23 @@ namespace FeatBit.Sdk.Client
 
         private void RaiseDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
         {
-            try
+            var handler = DataSyncStatusChanged;
+            if (handler == null)
             {
-                DataSyncStatusChanged?.Invoke(this, e);
+                return;
             }
-            catch (Exception ex)
+
+            // one delegate call per subscriber, so a throwing subscriber cannot hide the change from the others
+            foreach (var subscriber in handler.GetInvocationList())
             {
-                _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+                try
+                {
+                    ((EventHandler<DataSyncStatusChangedEventArgs>)subscriber)(this, e);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+                }
             }
         }
 
@@ -127,12 +140,22 @@ namespace FeatBit.Sdk.Client
         /// <inheritdoc/>
         public async Task<bool> IdentifyAsync(FbUser user, TimeSpan? identifyTimeout = null)
         {
+            var timeout = identifyTimeout ?? TimeSpan.FromSeconds(3);
+            var waited = Stopwatch.StartNew();
+
             // Overlapping calls would each replace the synchronizer they read; the loser would be left polling
             // for its user with nothing owning (or able to stop) it. The last call to get the lock wins.
-            await _identifyLock.WaitAsync().ConfigureAwait(false);
+            // The timeout covers the wait for the lock too, and a call that times out here never changes the user.
+            if (!await _identifyLock.WaitAsync(timeout).ConfigureAwait(false))
+            {
+                return false;
+            }
+
             try
             {
-                return await IdentifyCoreAsync(user, identifyTimeout).ConfigureAwait(false);
+                var remaining = timeout - waited.Elapsed;
+                return await IdentifyCoreAsync(user, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -140,37 +163,53 @@ namespace FeatBit.Sdk.Client
             }
         }
 
-        private async Task<bool> IdentifyCoreAsync(FbUser user, TimeSpan? identifyTimeout)
+        private async Task<bool> IdentifyCoreAsync(FbUser user, TimeSpan timeout)
         {
-            _user = user;
+            IDataSynchronizer synchronizer;
+            DataSyncStatusChangedEventArgs change = null;
 
-            // dispose current data synchronizer and starts a new one
-            var oldSynchronizer = _dataSynchronizer;
-            var previousStatus = oldSynchronizer.Status; // read before Dispose turns it into Off
-            _secretVerified |= oldSynchronizer is PollingDataSynchronizer && oldSynchronizer.Initialized;
-
-            // hide the old synchronizer's final Off: subscribers see a single previous -> new transition
-            oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
-            oldSynchronizer.Dispose();
-
-            _dataSynchronizer = _options.DataSyncMode switch
+            // synchronous and short: Dispose takes the same lock, so a client being disposed is never given a
+            // new synchronizer (a call that was queued behind another one sees _disposed and gives up)
+            lock (_stateLock)
             {
-                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
-                _ => new NullDataSynchronizer()
-            };
-            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+                if (_disposed)
+                {
+                    return false;
+                }
 
-            if (previousStatus != _dataSynchronizer.Status)
+                _user = user;
+
+                // dispose current data synchronizer and starts a new one
+                var oldSynchronizer = _dataSynchronizer;
+                var previousStatus = oldSynchronizer.Status; // read before Dispose turns it into Off
+                _secretVerified |= oldSynchronizer is PollingDataSynchronizer && oldSynchronizer.Initialized;
+
+                // hide the old synchronizer's final Off: subscribers see a single previous -> new transition
+                oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+                oldSynchronizer.Dispose();
+
+                synchronizer = _dataSynchronizer = _options.DataSyncMode switch
+                {
+                    DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
+                    _ => new NullDataSynchronizer()
+                };
+                synchronizer.StatusChanged += OnSynchronizerStatusChanged;
+
+                if (previousStatus != synchronizer.Status)
+                {
+                    change = new DataSyncStatusChangedEventArgs(previousStatus, synchronizer.Status);
+                }
+            }
+
+            // subscribers run outside the lock
+            if (change != null)
             {
-                RaiseDataSyncStatusChanged(
-                    new DataSyncStatusChangedEventArgs(previousStatus, _dataSynchronizer.Status)
-                );
+                RaiseDataSyncStatusChanged(change);
             }
 
             try
             {
-                var timeout = identifyTimeout ?? TimeSpan.FromSeconds(3);
-                var success = await _dataSynchronizer.StartAsync().WithTimeout(timeout).ConfigureAwait(false);
+                var success = await synchronizer.StartAsync().WithTimeout(timeout).ConfigureAwait(false);
 
                 // track user insight
                 var insight = new Insight(_user);
@@ -264,11 +303,23 @@ namespace FeatBit.Sdk.Client
 
         public void Dispose()
         {
-            if (_dataSynchronizer != null)
+            IDataSynchronizer synchronizer;
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                synchronizer = _dataSynchronizer;
+            }
+
+            if (synchronizer != null)
             {
                 // dispose first so subscribers receive the final Off, then detach
-                _dataSynchronizer.Dispose();
-                _dataSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+                synchronizer.Dispose();
+                synchronizer.StatusChanged -= OnSynchronizerStatusChanged;
             }
 
             _flagTracker?.Dispose();

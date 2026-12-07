@@ -50,9 +50,10 @@ namespace FeatBit.Sdk.Client.Internal
                 var payload = JsonSerializer.SerializeToUtf8Bytes(insights, DefaultSerializerOptions);
                 using var response = await PostAsync(string.Empty, payload).ConfigureAwait(false);
             }
-            catch (ObjectDisposedException)
+            catch (Exception) when (IsDisposed)
             {
-                // the client was disposed while an evaluation was still tracking; nothing to report
+                // Dispose cancels requests still in flight (a cancellation, or an ObjectDisposedException when the
+                // call comes after it): that is shutdown, not a failure. Failures before disposal are still logged.
             }
             catch (Exception ex)
             {

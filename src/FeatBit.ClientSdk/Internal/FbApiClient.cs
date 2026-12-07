@@ -98,8 +98,14 @@ namespace FeatBit.Sdk.Client.Internal
             return client;
         }
 
+        /// <summary>True once <see cref="Dispose"/> has started; in-flight requests then fail on purpose.</summary>
+        protected bool IsDisposed => Volatile.Read(ref _disposed);
+
+        private bool _disposed;
+
         public void Dispose()
         {
+            Volatile.Write(ref _disposed, true);
             _httpClient?.Dispose();
         }
     }
