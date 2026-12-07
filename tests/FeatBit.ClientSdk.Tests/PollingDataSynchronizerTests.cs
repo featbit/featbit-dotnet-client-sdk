@@ -119,7 +119,7 @@ public class PollingDataSynchronizerTests
         Assert.False(sync.Initialized);
         Assert.False(api.Disposed);
         var calls = api.Calls;
-        await Task.Delay(100);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
         Assert.Equal(calls, api.Calls); // loop really stopped
     }
 
@@ -292,7 +292,7 @@ public class PollingDataSynchronizerTests
         using var sync = Create(api, b => b.Polling(new Uri("http://localhost:5100"), TimeSpan.FromDays(60)));
 
         Assert.True(await sync.StartAsync());
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
 
         Assert.Equal(DataSyncStatus.Valid, sync.Status);
     }
