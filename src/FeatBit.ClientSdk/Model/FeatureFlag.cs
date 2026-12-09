@@ -10,8 +10,6 @@ namespace FeatBit.Sdk.Client.Model
 
         public string VariationId { get; set; }
 
-        public bool SendToExperiment { get; set; }
-
         public string MatchReason { get; set; }
     }
 }
