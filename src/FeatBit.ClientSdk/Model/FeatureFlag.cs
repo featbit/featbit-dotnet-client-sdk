@@ -16,7 +16,7 @@ namespace FeatBit.Sdk.Client.Model
 
         /// <summary>
         /// Whether evaluation insights are enabled. Only false disables them;
-        /// null preserves compatibility with servers that omit this metadata.
+        /// true, omitted, and null values enable the insights
         /// </summary>
         public bool? InsightsEnabled { get; set; }
     }
