@@ -195,8 +195,11 @@ namespace FeatBit.Sdk.Client
                 return new EvalDetail<TValue>(evalResult.Reason, defaultValue);
             }
 
-            var insight = new Insight(_user, featureFlag);
-            _trackInsight.RunAsync(insight).Forget();
+            if (featureFlag.InsightsEnabled != false)
+            {
+                var insight = new Insight(_user, featureFlag);
+                _trackInsight.RunAsync(insight).Forget();
+            }
 
             return converter(evalResult.Value, out var typedValue)
                 ? new EvalDetail<TValue>(evalResult.Reason, typedValue)

@@ -13,5 +13,11 @@ namespace FeatBit.Sdk.Client.Model
         public bool SendToExperiment { get; set; }
 
         public string MatchReason { get; set; }
+
+        /// <summary>
+        /// Whether evaluation insights are enabled. Only false disables them;
+        /// true, omitted, and null values enable the insights
+        /// </summary>
+        public bool? InsightsEnabled { get; set; }
     }
 }
