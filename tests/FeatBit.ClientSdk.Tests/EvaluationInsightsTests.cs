@@ -14,7 +14,7 @@ public class EvaluationInsightsTests
     [InlineData(",\"insightsEnabled\":true", true, 2)]
     [InlineData("", null, 2)]
     [InlineData(",\"insightsEnabled\":null", null, 2)]
-    public void EvaluationEventsRespectRemoteMetadata(string metadata, bool? enabled, int eventCount)
+    public void EvaluationEventsRespectRemoteInsightsEnabledMetadata(string metadata, bool? enabled, int eventCount)
     {
         var json = "{\"id\":\"flag\",\"variation\":\"true\",\"variationId\":\"on\"," +
                    "\"variationType\":\"boolean\",\"matchReason\":\"rule match\"" + metadata + "}";
