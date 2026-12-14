@@ -128,6 +128,13 @@ public class FbClientDataSyncTests
         return transitions;
     }
 
+    // Notifications are delivered asynchronously: wait for the one from start-up before looking at later ones.
+    private static async Task ForgetStartupTransition(List<(DataSyncStatus Old, DataSyncStatus New)> transitions)
+    {
+        await Eventually(() => { lock (transitions) { return transitions.Count > 0; } });
+        lock (transitions) transitions.Clear();
+    }
+
     private static DataSyncStatus[] Snapshot(List<DataSyncStatus> statuses)
     {
         lock (statuses) return statuses.ToArray();
@@ -249,10 +256,11 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         using var client = CreateClient(server);
+        var transitions = RecordTransitions(client);
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await ForgetStartupTransition(transitions);
 
-        var transitions = RecordTransitions(client);
         Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
 
@@ -298,9 +306,10 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         var client = CreateClient(server);
+        var transitions = RecordTransitions(client);
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
-        var transitions = RecordTransitions(client);
+        await ForgetStartupTransition(transitions);
 
         client.Dispose();
 
