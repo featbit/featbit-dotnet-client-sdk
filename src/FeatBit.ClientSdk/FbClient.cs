@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -19,6 +19,12 @@ namespace FeatBit.Sdk.Client
     {
         public bool Initialized => _dataSynchronizer.Initialized;
 
+        /// <inheritdoc/>
+        public DataSyncStatus DataSyncStatus => _dataSynchronizer.Status;
+
+        /// <inheritdoc/>
+        public event EventHandler<DataSyncStatusChangedEventArgs> DataSyncStatusChanged;
+
         private readonly FbOptions _options;
         private readonly IEvaluator _evaluator;
         private readonly IMemoryStore _store;
@@ -26,6 +32,7 @@ namespace FeatBit.Sdk.Client
         private readonly IFlagTracker _flagTracker;
         private IDataSynchronizer _dataSynchronizer;
         private FbUser _user;
+        private bool _secretVerified; // this client's secret has synced successfully before; survives IdentifyAsync, which replaces the synchronizer
 
         private readonly ILogger<FbClient> _logger;
 
@@ -65,6 +72,23 @@ namespace FeatBit.Sdk.Client
             }
 
             _logger = _options.LoggerFactory.CreateLogger<FbClient>();
+
+            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+        }
+
+        private void OnSynchronizerStatusChanged(object sender, DataSyncStatusChangedEventArgs e)
+            => RaiseDataSyncStatusChanged(e);
+
+        private void RaiseDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
+        {
+            try
+            {
+                DataSyncStatusChanged?.Invoke(this, e);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A DataSyncStatusChanged handler threw an exception.");
+            }
         }
 
         /// <inheritdoc/>
@@ -105,12 +129,27 @@ namespace FeatBit.Sdk.Client
             _user = user;
 
             // dispose current data synchronizer and starts a new one
-            _dataSynchronizer.Dispose();
+            var oldSynchronizer = _dataSynchronizer;
+            var previousStatus = oldSynchronizer.Status; // read before Dispose turns it into Off
+            _secretVerified |= oldSynchronizer is PollingDataSynchronizer && oldSynchronizer.Initialized;
+
+            // hide the old synchronizer's final Off: subscribers see a single previous -> new transition
+            oldSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+            oldSynchronizer.Dispose();
+
             _dataSynchronizer = _options.DataSyncMode switch
             {
-                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store),
+                DataSyncMode.Polling => new PollingDataSynchronizer(_options, _user, _store, _secretVerified),
                 _ => new NullDataSynchronizer()
             };
+            _dataSynchronizer.StatusChanged += OnSynchronizerStatusChanged;
+
+            if (previousStatus != _dataSynchronizer.Status)
+            {
+                RaiseDataSyncStatusChanged(
+                    new DataSyncStatusChangedEventArgs(previousStatus, _dataSynchronizer.Status)
+                );
+            }
 
             try
             {
@@ -206,7 +245,13 @@ namespace FeatBit.Sdk.Client
 
         public void Dispose()
         {
-            _dataSynchronizer?.Dispose();
+            if (_dataSynchronizer != null)
+            {
+                // dispose first so subscribers receive the final Off, then detach
+                _dataSynchronizer.Dispose();
+                _dataSynchronizer.StatusChanged -= OnSynchronizerStatusChanged;
+            }
+
             _flagTracker?.Dispose();
         }
     }
