@@ -450,8 +450,8 @@ public class FbClientDataSyncTests
         Assert.Equal(DataSyncStatus.Initializing, client.DataSyncStatus);
 
         server.Status = 200;
-        await Eventually(() => client.Initialized);
-        Assert.Equal(DataSyncStatus.Valid, client.DataSyncStatus);
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        Assert.True(client.Initialized);
     }
 
     [Fact]

@@ -21,6 +21,10 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         private readonly object _lock = new object();
 
+        // Makes each store write atomic with respect to Dispose, so a replaced synchronizer cannot overwrite
+        // flags written by its replacement. Always taken before _lock, never while holding it.
+        private readonly object _commitLock = new object();
+
         private readonly TimeSpan _pollingInterval;
         private readonly TimeSpan _retryInitialDelay;
         private readonly TimeSpan _retryMaxDelay;
@@ -289,11 +293,27 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                 }
 
                 var flags = response.Flags;
+
+                // Read the server timestamps before storing anything: flag subscribers run during Upsert and
+                // could otherwise change the timestamps of the shared flag objects.
                 var latest = _timestamp;
                 for (var i = 0; i < flags.Length; i++)
                 {
-                    _store.Upsert(flags[i]);
                     latest = Math.Max(latest, flags[i].Timestamp);
+                }
+
+                for (var i = 0; i < flags.Length; i++)
+                {
+                    lock (_commitLock)
+                    {
+                        // disposed (for example replaced by IdentifyAsync) while the batch was in progress
+                        if (IsDisposed)
+                        {
+                            return PollOutcome.Failure;
+                        }
+
+                        _store.Upsert(flags[i]);
+                    }
                 }
 
                 // Advance only once the whole batch is stored: if anything above throws, the next poll asks for
@@ -362,6 +382,17 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
             SetStatus(DataSyncStatus.Interrupted, onlyIfInitialized: true);
             return PollOutcome.Failure;
+        }
+
+        private bool IsDisposed
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _disposed;
+                }
+            }
         }
 
         private void MarkSynced()
@@ -435,6 +466,8 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
             DataSyncStatus oldStatus;
             var changed = false;
 
+            // wait for a store write in progress, so none starts after Dispose returns
+            lock (_commitLock)
             lock (_lock)
             {
                 if (_disposed)

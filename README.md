@@ -147,8 +147,10 @@ An HTTP 401 is handled according to whether the client has already synced:
 `FbClient.Initialized` becomes `true` after the first successful sync and stays `true` if later syncs fail, so
 evaluations keep using the last known data. Use `DataSyncStatus` to detect that the data is no longer being updated.
 
-`IdentifyAsync` starts over for the new user: flag values depend on the user, so `Initialized` is `false` again, and
-evaluations return their default values, until the new user's first sync succeeds.
+For online clients, `IdentifyAsync` starts over for the new user: flag values depend on the user, so `Initialized` is
+`false` again until the new user's first sync succeeds. Without bootstrap flags, evaluations return their default values
+in the meantime. With bootstrap flags, evaluations keep using the flags stored in the client, which may be the previous
+user's values rather than the original bootstrap values, until the sync succeeds. Offline clients stay `Initialized`.
 
 You can tune this behavior in the options:
 
