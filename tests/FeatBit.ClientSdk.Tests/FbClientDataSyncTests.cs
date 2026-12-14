@@ -226,6 +226,7 @@ public class FbClientDataSyncTests
         Assert.True(client.Initialized);
 
         // it never went Off or Interrupted on the way
+        await Eventually(() => Snapshot(statuses).Length >= 1);
         Assert.Equal(new[] { DataSyncStatus.Valid }, Snapshot(statuses));
     }
 
@@ -234,21 +235,20 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         using var client = CreateClient(server);
-        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
-
         var statuses = Record(client);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => Snapshot(statuses).Length >= 1); // start-up notification
+        lock (statuses) statuses.Clear();
 
         Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await Eventually(() => Snapshot(statuses).Length >= 2);
 
         // old synchronizer's Off must not leak; the new one goes Initializing -> Valid
         Assert.Equal(new[] { DataSyncStatus.Initializing, DataSyncStatus.Valid }, Snapshot(statuses));
 
         // and the new synchronizer is the one reporting from now on
         server.Status = 503;
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Interrupted);
-        Assert.Equal(DataSyncStatus.Interrupted, Snapshot(statuses).Last());
+        await Eventually(() => Snapshot(statuses).LastOrDefault() == DataSyncStatus.Interrupted);
     }
 
     [Fact]
@@ -262,7 +262,7 @@ public class FbClientDataSyncTests
         await ForgetStartupTransition(transitions);
 
         Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await Eventually(() => { lock (transitions) { return transitions.Count >= 2; } });
 
         // Valid -> Initializing (not Off -> Initializing), then Initializing -> Valid
         lock (transitions)
