@@ -306,7 +306,6 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                 {
                     // Only the write holds _commitLock. Subscribers are application code and run outside of it, since
                     // they may call back into the client (Dispose, IdentifyAsync) while Dispose waits for the lock.
-                    FlagValueChangedEvent theEvent = null;
                     lock (_commitLock)
                     {
                         // disposed (for example replaced by IdentifyAsync) while the batch was in progress
@@ -317,7 +316,7 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
                         if (_store is DefaultMemoryStore memoryStore)
                         {
-                            theEvent = memoryStore.Commit(flags[i]);
+                            memoryStore.Commit(flags[i]);
                         }
                         else
                         {
@@ -326,7 +325,7 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
                         }
                     }
 
-                    (_store as DefaultMemoryStore)?.Notify(theEvent);
+                    (_store as DefaultMemoryStore)?.Notify();
                 }
 
                 // Advance only once the whole batch is stored: if anything above throws, the next poll asks for

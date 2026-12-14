@@ -166,6 +166,7 @@ public class FbClientDataSyncTests
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
         await Eventually(() => server.Requests > requests + 2); // keeps polling afterwards
 
+        await Eventually(() => Snapshot(statuses).Contains(DataSyncStatus.Valid));
         var seen = Snapshot(statuses);
         Assert.Equal(DataSyncStatus.Off, seen[0]);
         Assert.Contains(DataSyncStatus.Valid, seen);
@@ -195,6 +196,7 @@ public class FbClientDataSyncTests
         server.Status = 200;
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
 
+        await Eventually(() => Snapshot(statuses).Length >= 3);
         var seen = Snapshot(statuses);
         Assert.Equal(
             new[] { DataSyncStatus.Valid, DataSyncStatus.Interrupted, DataSyncStatus.Valid },
@@ -432,6 +434,36 @@ public class FbClientDataSyncTests
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
 
         await Eventually(() => Snapshot(statuses).Contains(DataSyncStatus.Valid));
+    }
+
+    [Fact]
+    public async Task FlagChangeEventsStayInWriteOrder()
+    {
+        var store = new FeatBit.Sdk.Client.Store.DefaultMemoryStore(Array.Empty<FeatureFlag>());
+        var seen = new List<string>();
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        store.FlagValueChanged += (_, e) =>
+        {
+            lock (seen) seen.Add(e.NewValue);
+            if (e.NewValue == "old")
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        store.Commit(new FeatureFlag { Id = "f", Variation = "old" });
+        var first = Task.Run(store.Notify);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+        // a newer write is announced by the thread already delivering, after the older one
+        store.Commit(new FeatureFlag { Id = "f", Variation = "new" });
+        store.Notify();
+        release.Set();
+        await first;
+
+        lock (seen) Assert.Equal(new[] { "old", "new" }, seen);
     }
 
     [Fact]
