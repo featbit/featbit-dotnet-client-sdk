@@ -33,7 +33,11 @@ namespace FeatBit.Sdk.Client.Store
             .Where(flag => flag.MatchReason != FlagArchivedReason)
             .ToArray();
 
-        public void Upsert(FeatureFlag flag)
+        public void Upsert(FeatureFlag flag) => Notify(Commit(flag));
+
+        // Stores the flag and returns the change event, if any, without raising it. Lets a caller keep its own
+        // lock around the write only, and run subscribers (application code) outside of it.
+        internal FlagValueChangedEvent Commit(FeatureFlag flag)
         {
             FlagValueChangedEvent theEvent = null;
 
@@ -46,15 +50,19 @@ namespace FeatBit.Sdk.Client.Store
                 },
                 updateValueFactory: (_, existingFlag) =>
                 {
-                    if (existingFlag.Variation != flag.Variation)
-                    {
-                        theEvent = new FlagValueChangedEvent(flag.Id, existingFlag.Variation, flag.Variation);
-                    }
+                    theEvent = existingFlag.Variation != flag.Variation
+                        ? new FlagValueChangedEvent(flag.Id, existingFlag.Variation, flag.Variation)
+                        : null;
 
                     return flag;
                 }
             );
 
+            return theEvent;
+        }
+
+        internal void Notify(FlagValueChangedEvent theEvent)
+        {
             if (theEvent != null)
             {
                 FlagValueChanged?.Invoke(this, theEvent);

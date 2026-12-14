@@ -41,6 +41,11 @@ namespace FeatBit.Sdk.Client
         private readonly object _stateLock = new object(); // guards swapping and disposing _dataSynchronizer
         private bool _disposed; // guarded by _stateLock
 
+        // Status notifications are delivered in order on the thread pool, never while a caller holds a lock that a
+        // subscriber might need (a subscriber may call IdentifyAsync and wait for it).
+        private readonly object _notifyLock = new object();
+        private Task _notifyTail = Task.CompletedTask;
+
         /// <inheritdoc/>
         public IFlagTracker FlagTracker => _flagTracker;
 
@@ -84,6 +89,19 @@ namespace FeatBit.Sdk.Client
             => RaiseDataSyncStatusChanged(e);
 
         private void RaiseDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
+        {
+            lock (_notifyLock)
+            {
+                _notifyTail = _notifyTail.ContinueWith(
+                    _ => DeliverDataSyncStatusChanged(e),
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default
+                );
+            }
+        }
+
+        private void DeliverDataSyncStatusChanged(DataSyncStatusChangedEventArgs e)
         {
             var handler = DataSyncStatusChanged;
             if (handler == null)

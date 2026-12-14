@@ -1,4 +1,5 @@
 using System.Net;
+using System.Threading;
 using System.Net.Sockets;
 using FeatBit.Sdk.Client;
 using FeatBit.Sdk.Client.DataSynchronizer;
@@ -303,6 +304,7 @@ public class FbClientDataSyncTests
 
         client.Dispose();
 
+        await Eventually(() => { lock (transitions) { return transitions.Count > 0; } });
         lock (transitions)
         {
             Assert.Equal(new[] { (DataSyncStatus.Valid, DataSyncStatus.Off) }, transitions);
@@ -420,7 +422,31 @@ public class FbClientDataSyncTests
 
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
 
-        Assert.Contains(DataSyncStatus.Valid, Snapshot(statuses));
+        await Eventually(() => Snapshot(statuses).Contains(DataSyncStatus.Valid));
+    }
+
+    [Fact]
+    public async Task StatusSubscriberCanWaitForAnotherIdentify()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        var inner = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        client.DataSyncStatusChanged += (_, _) =>
+        {
+            if (!first) return;
+            first = false;
+            // blocks on a second identify from inside a notification raised by the first
+            inner.TrySetResult(client.IdentifyAsync(FbUser.Builder("c").Build(), Timeout.InfiniteTimeSpan).GetAwaiter().GetResult());
+        };
+
+        var outer = client.IdentifyAsync(FbUser.Builder("b").Build(), TimeSpan.FromSeconds(5));
+
+        Assert.Same(inner.Task, await Task.WhenAny(inner.Task, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)));
+        Assert.True(await inner.Task);
+        await outer;
     }
 
     [Fact]
