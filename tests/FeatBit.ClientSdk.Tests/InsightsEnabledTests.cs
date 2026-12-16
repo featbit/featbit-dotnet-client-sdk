@@ -80,6 +80,7 @@ public class InsightsEnabledTests
     [InlineData("{\"id\":\"f\",\"insightsEnabled\":false}", false)]
     [InlineData("{\"id\":\"f\",\"insightsEnabled\":true}", true)]
     [InlineData("{\"id\":\"f\"}", null)] // a server that does not send the setting
+    [InlineData("{\"id\":\"f\",\"insightsEnabled\":null}", null)]
     public void ServerValueIsRead(string json, bool? expected)
     {
         var flag = JsonSerializer.Deserialize<FeatureFlag>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
