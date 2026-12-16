@@ -11,6 +11,9 @@ env:
 jobs:
   build:
     environment: Production
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -38,5 +41,11 @@ jobs:
       - name: Pack FeatBit.ClientSdk
         run: dotnet pack ./src/FeatBit.ClientSdk/FeatBit.ClientSdk.csproj -c Release --no-restore --no-build --output ${VERSION} /p:PackageVersion=$VERSION
 
+      - name: NuGet login
+        uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Publish NuGet Package
-        run: dotnet nuget push ${VERSION}/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push ${VERSION}/*.nupkg --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
