@@ -10,14 +10,18 @@ namespace FeatBit.Sdk.Client.Model
 
         public string VariationId { get; set; }
 
-        public bool SendToExperiment { get; set; }
-
         public string MatchReason { get; set; }
 
         /// <summary>
-        /// Whether evaluation insights are enabled. Only false disables them;
-        /// true, omitted, and null values enable the insights
+        /// Whether evaluations of this flag are reported as insights.
+        /// Only an explicit false disables reporting.
         /// </summary>
         public bool? InsightsEnabled { get; set; }
+
+        /// <summary>
+        /// When the flag was last updated, in Unix milliseconds on the server clock. Zero when the server did not
+        /// send it.
+        /// </summary>
+        public long Timestamp { get; set; }
     }
 }

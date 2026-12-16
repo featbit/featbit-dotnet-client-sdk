@@ -28,15 +28,12 @@ namespace FeatBit.Sdk.Client.Model
 
         public Variation Variation { get; set; }
 
-        public bool SendToExperiment { get; set; }
-
         public long Timestamp { get; set; }
 
         public VariationInsight(FeatureFlag ff)
         {
             FeatureFlagKey = ff.Id;
             Variation = new Variation(ff.VariationId, ff.Variation);
-            SendToExperiment = ff.SendToExperiment;
             Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
     }
