@@ -133,7 +133,9 @@ interval when initializing the SDK.
 #### Failures and retries
 
 Failed polls (non-200 responses and network errors) are retried with exponential backoff and jitter, starting at 2
-seconds and capped at 5 minutes by default. A successful poll returns to the normal polling interval.
+seconds and capped at 5 minutes by default. Unless you call `PollingRetry`, the delay is also never longer than your
+polling interval, so a failed poll is not retried later than it would be without backoff. A successful poll returns to
+the normal polling interval.
 
 An HTTP 401 is handled according to whether the client has already synced:
 
@@ -144,6 +146,11 @@ An HTTP 401 is handled according to whether the client has already synced:
 
 `FbClient.Initialized` becomes `true` after the first successful sync and stays `true` if later syncs fail, so
 evaluations keep using the last known data. Use `DataSyncStatus` to detect that the data is no longer being updated.
+
+For online clients, `IdentifyAsync` starts over for the new user: flag values depend on the user, so `Initialized` is
+`false` again until the new user's first sync succeeds. Without bootstrap flags, evaluations return their default values
+in the meantime. With bootstrap flags, evaluations keep using the flags stored in the client, which may be the previous
+user's values rather than the original bootstrap values, until the sync succeeds. Offline clients stay `Initialized`.
 
 You can tune this behavior in the options:
 

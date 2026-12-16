@@ -36,7 +36,7 @@ namespace FeatBit.Sdk.Client.Internal
         }
 
         protected override Func<FbOptions, Uri> BaseAddressGetter => options => new Uri(
-            options.EventUri,
+            options.EventUri.WithTrailingSlash(),
             "api/public/insight/track"
         );
 
@@ -48,7 +48,12 @@ namespace FeatBit.Sdk.Client.Internal
                 insights[0] = insight;
 
                 var payload = JsonSerializer.SerializeToUtf8Bytes(insights, DefaultSerializerOptions);
-                await PostAsync(string.Empty, payload).ConfigureAwait(false);
+                using var response = await PostAsync(string.Empty, payload).ConfigureAwait(false);
+            }
+            catch (Exception) when (IsDisposed)
+            {
+                // Dispose cancels requests still in flight (a cancellation, or an ObjectDisposedException when the
+                // call comes after it): that is shutdown, not a failure. Failures before disposal are still logged.
             }
             catch (Exception ex)
             {

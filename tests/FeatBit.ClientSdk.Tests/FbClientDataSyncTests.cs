@@ -1,4 +1,5 @@
 using System.Net;
+using System.Threading;
 using System.Net.Sockets;
 using FeatBit.Sdk.Client;
 using FeatBit.Sdk.Client.DataSynchronizer;
@@ -18,6 +19,15 @@ public class FbClientDataSyncTests
 
         public Uri Uri { get; }
         public int Requests => Volatile.Read(ref _requests);
+
+        /// <summary>The body of every request, which identifies the user that polled.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> Bodies { get; } = new();
+
+        /// <summary>The path of every request.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> Paths { get; } = new();
+
+        /// <summary>While set, responses are held back until it is completed.</summary>
+        public TaskCompletionSource<bool>? Gate { get; set; }
         public int Status { set => Volatile.Write(ref _status, value); }
 
         public FakeEvalServer()
@@ -45,6 +55,19 @@ public class FbClientDataSyncTests
                 catch
                 {
                     return;
+                }
+
+                using (var reader = new StreamReader(ctx.Request.InputStream))
+                {
+                    Bodies.Enqueue(await reader.ReadToEndAsync());
+                }
+
+                Paths.Enqueue(ctx.Request.Url!.AbsolutePath);
+
+                var gate = Gate;
+                if (gate != null)
+                {
+                    await gate.Task;
                 }
 
                 Interlocked.Increment(ref _requests);
@@ -105,6 +128,13 @@ public class FbClientDataSyncTests
         return transitions;
     }
 
+    // Notifications are delivered asynchronously: wait for the one from start-up before looking at later ones.
+    private static async Task ForgetStartupTransition(List<(DataSyncStatus Old, DataSyncStatus New)> transitions)
+    {
+        await Eventually(() => { lock (transitions) { return transitions.Count > 0; } });
+        lock (transitions) transitions.Clear();
+    }
+
     private static DataSyncStatus[] Snapshot(List<DataSyncStatus> statuses)
     {
         lock (statuses) return statuses.ToArray();
@@ -125,7 +155,7 @@ public class FbClientDataSyncTests
 
         // the SDK does not retry by itself
         var requests = server.Requests;
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
         Assert.Equal(requests, server.Requests);
 
         // the server recovers; only an explicit second StartAsync resumes polling
@@ -136,6 +166,7 @@ public class FbClientDataSyncTests
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
         await Eventually(() => server.Requests > requests + 2); // keeps polling afterwards
 
+        await Eventually(() => Snapshot(statuses).Contains(DataSyncStatus.Valid));
         var seen = Snapshot(statuses);
         Assert.Equal(DataSyncStatus.Off, seen[0]);
         Assert.Contains(DataSyncStatus.Valid, seen);
@@ -165,6 +196,7 @@ public class FbClientDataSyncTests
         server.Status = 200;
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
 
+        await Eventually(() => Snapshot(statuses).Length >= 3);
         var seen = Snapshot(statuses);
         Assert.Equal(
             new[] { DataSyncStatus.Valid, DataSyncStatus.Interrupted, DataSyncStatus.Valid },
@@ -196,6 +228,7 @@ public class FbClientDataSyncTests
         Assert.True(client.Initialized);
 
         // it never went Off or Interrupted on the way
+        await Eventually(() => Snapshot(statuses).Length >= 1);
         Assert.Equal(new[] { DataSyncStatus.Valid }, Snapshot(statuses));
     }
 
@@ -204,21 +237,20 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         using var client = CreateClient(server);
-        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
-
         var statuses = Record(client);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+        await Eventually(() => Snapshot(statuses).Length >= 1); // start-up notification
+        lock (statuses) statuses.Clear();
 
         Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await Eventually(() => Snapshot(statuses).Length >= 2);
 
         // old synchronizer's Off must not leak; the new one goes Initializing -> Valid
         Assert.Equal(new[] { DataSyncStatus.Initializing, DataSyncStatus.Valid }, Snapshot(statuses));
 
         // and the new synchronizer is the one reporting from now on
         server.Status = 503;
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Interrupted);
-        Assert.Equal(DataSyncStatus.Interrupted, Snapshot(statuses).Last());
+        await Eventually(() => Snapshot(statuses).LastOrDefault() == DataSyncStatus.Interrupted);
     }
 
     [Fact]
@@ -226,12 +258,13 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         using var client = CreateClient(server);
+        var transitions = RecordTransitions(client);
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await ForgetStartupTransition(transitions);
 
-        var transitions = RecordTransitions(client);
         Assert.True(await client.IdentifyAsync(FbUser.Builder("other").Build(), TimeSpan.FromSeconds(5)));
-        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        await Eventually(() => { lock (transitions) { return transitions.Count >= 2; } });
 
         // Valid -> Initializing (not Off -> Initializing), then Initializing -> Valid
         lock (transitions)
@@ -275,12 +308,14 @@ public class FbClientDataSyncTests
     {
         using var server = new FakeEvalServer();
         var client = CreateClient(server);
+        var transitions = RecordTransitions(client);
         Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
-        var transitions = RecordTransitions(client);
+        await ForgetStartupTransition(transitions);
 
         client.Dispose();
 
+        await Eventually(() => { lock (transitions) { return transitions.Count > 0; } });
         lock (transitions)
         {
             Assert.Equal(new[] { (DataSyncStatus.Valid, DataSyncStatus.Off) }, transitions);
@@ -297,9 +332,232 @@ public class FbClientDataSyncTests
         client.Dispose();
 
         await Eventually(() => client.DataSyncStatus == DataSyncStatus.Off);
-        await Task.Delay(100); // let any in-flight request finish
+        await Task.Delay(100, TestContext.Current.CancellationToken); // let any in-flight request finish
         var requests = server.Requests;
-        await Task.Delay(150);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
         Assert.Equal(requests, server.Requests);
+    }
+
+    [Fact]
+    public async Task ConcurrentIdentifyLeavesOnlyOneSynchronizerPolling()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        // overlapping calls used to each replace the synchronizer they had read, orphaning one of them
+        for (var round = 0; round < 5; round++)
+        {
+            var calls = Enumerable.Range(0, 4)
+                .Select(i => Task.Run(() => client.IdentifyAsync(FbUser.Builder($"user-{round}-{i}").Build(), TimeSpan.FromSeconds(5))))
+                .ToArray();
+            await Task.WhenAll(calls);
+        }
+
+        // once the dust settles every request must come from the single current synchronizer
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        while (server.Bodies.TryDequeue(out _)) { }
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        var users = server.Bodies.Distinct().ToArray();
+        Assert.True(server.Bodies.Count > 3, "expected the current synchronizer to keep polling");
+        Assert.Single(users);
+    }
+
+    [Theory]
+    [InlineData("featbit")]
+    [InlineData("featbit/")]
+    public async Task BaseUriPathIsKeptWithOrWithoutTrailingSlash(string path)
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server, b => b.Polling(new Uri(server.Uri, path), TimeSpan.FromMilliseconds(20)));
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.All(server.Paths, p => Assert.Equal("/featbit/api/public/sdk/client/latest-all", p));
+    }
+
+    [Fact]
+    public async Task IdentifyTimeoutAlsoCoversWaitingForAnotherIdentify()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        using var client = CreateClient(server);
+
+        // the first call holds the lock for its whole (long) timeout, because the server never answers
+        var first = client.IdentifyAsync(FbUser.Builder("user-a").Build(), TimeSpan.FromSeconds(3));
+        await Eventually(() => !server.Bodies.IsEmpty);
+
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        var second = await client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromMilliseconds(300));
+        waited.Stop();
+
+        Assert.False(second);
+        Assert.True(waited.Elapsed < TimeSpan.FromSeconds(2), $"waited {waited.Elapsed}");
+
+        server.Gate.SetResult(true);
+        await first;
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        // the call that timed out did not queue up to change the user later
+        Assert.DoesNotContain(server.Bodies, body => body.Contains("user-b"));
+    }
+
+    [Fact]
+    public async Task IdentifyQueuedBehindAnotherCallDoesNothingOnceTheClientIsDisposed()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        var client = CreateClient(server);
+
+        var first = client.IdentifyAsync(FbUser.Builder("user-a").Build(), TimeSpan.FromSeconds(10));
+        await Eventually(() => !server.Bodies.IsEmpty);
+        var queued = client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromSeconds(10));
+
+        client.Dispose();
+
+        // the queued call gives up at once instead of starting a synchronizer on a disposed client
+        Assert.Same(queued, await Task.WhenAny(queued, Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken)));
+        Assert.False(await queued);
+        Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
+
+        server.Gate.SetResult(true);
+        await first;
+    }
+
+    [Fact]
+    public async Task ThrowingStatusSubscriberDoesNotHideChangesFromOthers()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        client.DataSyncStatusChanged += (_, _) => throw new InvalidOperationException("boom");
+        var statuses = Record(client);
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        await Eventually(() => Snapshot(statuses).Contains(DataSyncStatus.Valid));
+    }
+
+    [Fact]
+    public async Task FlagChangeEventsStayInWriteOrder()
+    {
+        var store = new FeatBit.Sdk.Client.Store.DefaultMemoryStore(Array.Empty<FeatureFlag>());
+        var seen = new List<string>();
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        store.FlagValueChanged += (_, e) =>
+        {
+            lock (seen) seen.Add(e.NewValue);
+            if (e.NewValue == "old")
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        store.Commit(new FeatureFlag { Id = "f", Variation = "old" });
+        var first = Task.Run(store.Notify);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+        // a newer write is announced by the thread already delivering, after the older one
+        store.Commit(new FeatureFlag { Id = "f", Variation = "new" });
+        store.Notify();
+        release.Set();
+        await first;
+
+        lock (seen) Assert.Equal(new[] { "old", "new" }, seen);
+    }
+
+    [Fact]
+    public async Task StatusSubscriberCanWaitForAnotherIdentify()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        var inner = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        client.DataSyncStatusChanged += (_, _) =>
+        {
+            if (!first) return;
+            first = false;
+            // blocks on a second identify from inside a notification raised by the first
+            inner.TrySetResult(client.IdentifyAsync(FbUser.Builder("c").Build(), Timeout.InfiniteTimeSpan).GetAwaiter().GetResult());
+        };
+
+        var outer = client.IdentifyAsync(FbUser.Builder("b").Build(), TimeSpan.FromSeconds(5));
+
+        Assert.Same(inner.Task, await Task.WhenAny(inner.Task, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)));
+        Assert.True(await inner.Task);
+        await outer;
+    }
+
+    [Fact]
+    public async Task OfflineClientNeverPollsEvenAfterIdentify()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server, b => b.Offline(true));
+
+        Assert.True(await client.IdentifyAsync(FbUser.Builder("someone-else").Build()));
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, server.Requests);
+        Assert.Equal(DataSyncStatus.Off, client.DataSyncStatus);
+    }
+
+    [Fact]
+    public async Task IdentifyStartsOverUntilTheNewUserHasSynced()
+    {
+        using var server = new FakeEvalServer();
+        using var client = CreateClient(server);
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        // flag values depend on the user, so the previous user's data is not served while the new one is unknown
+        server.Status = 503;
+        Assert.False(await client.IdentifyAsync(FbUser.Builder("user-b").Build(), TimeSpan.FromMilliseconds(300)));
+        Assert.False(client.Initialized);
+        Assert.Equal(DataSyncStatus.Initializing, client.DataSyncStatus);
+
+        server.Status = 200;
+        await Eventually(() => client.DataSyncStatus == DataSyncStatus.Valid);
+        Assert.True(client.Initialized);
+    }
+
+    [Fact]
+    public async Task PollingUriSetDirectlyOnOptionsKeepsItsPath()
+    {
+        using var server = new FakeEvalServer();
+        var options = new FbOptionsBuilder("secret").Polling(server.Uri, TimeSpan.FromMilliseconds(20)).Build();
+        options.PollingUri = new Uri(server.Uri, "featbit"); // bypasses the builder
+        using var client = new FbClient(options, FbUser.Builder("u").Build());
+
+        Assert.True(await client.StartAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.All(server.Paths, p => Assert.Equal("/featbit/api/public/sdk/client/latest-all", p));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5000)]
+    public void PollingIntervalSetDirectlyOnOptionsIsRejected(int milliseconds)
+    {
+        var options = new FbOptionsBuilder("secret").Polling(new Uri("http://localhost:5100")).Build();
+        options.PollingInterval = TimeSpan.FromMilliseconds(milliseconds); // bypasses the builder
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FbClient(options, FbUser.Builder("u").Build()));
+    }
+
+    [Fact]
+    public async Task InfiniteIdentifyTimeoutWaitsForTheSync()
+    {
+        using var server = new FakeEvalServer { Gate = new TaskCompletionSource<bool>() };
+        using var client = CreateClient(server);
+
+        var identify = client.IdentifyAsync(FbUser.Builder("user-a").Build(), Timeout.InfiniteTimeSpan);
+        await Eventually(() => !server.Bodies.IsEmpty);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        Assert.False(identify.IsCompleted); // it used to give up at once, as if the timeout were zero
+
+        server.Gate.SetResult(true);
+        Assert.True(await identify);
     }
 }

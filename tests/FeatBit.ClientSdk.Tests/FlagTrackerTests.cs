@@ -70,4 +70,75 @@ public class FlagTrackerTests
 
         Assert.Single(tracker.KeyedSubscribers["hello-world"]);
     }
+
+    private static FeatureFlag Flag(string id, string variation) => new() { Id = id, Variation = variation };
+
+    [Fact]
+    public void ThrowingSubscriberDoesNotStopOthersOrTheStore()
+    {
+        var store = new DefaultMemoryStore(Array.Empty<FeatureFlag>());
+        using var tracker = new FlagTracker(store);
+        var received = new List<string>();
+
+        tracker.Subscribe(_ => throw new InvalidOperationException("boom"));
+        tracker.Subscribe(e => received.Add("all:" + e.Key));
+        tracker.Subscribe("f", _ => throw new InvalidOperationException("boom"));
+        tracker.Subscribe("f", e => received.Add("keyed:" + e.Key));
+
+        var ex = Record.Exception(() => store.Upsert(Flag("f", "a")));
+
+        Assert.Null(ex);
+        Assert.Equal(new[] { "all:f", "keyed:f" }, received);
+    }
+
+    [Fact]
+    public void SubscribingWhileNotifyingDoesNotThrow()
+    {
+        var store = new DefaultMemoryStore(Array.Empty<FeatureFlag>());
+        using var tracker = new FlagTracker(store);
+        var late = 0;
+
+        tracker.Subscribe(_ =>
+        {
+            tracker.Subscribe(_ => late++);
+            tracker.Subscribe("f", _ => late++);
+        });
+
+        var ex = Record.Exception(() => store.Upsert(Flag("f", "a")));
+
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async Task SubscribingFromAnotherThreadWhileFlagsChangeDoesNotThrow()
+    {
+        var store = new DefaultMemoryStore(Array.Empty<FeatureFlag>());
+        using var tracker = new FlagTracker(store);
+        var stop = false;
+
+        var churn = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref stop))
+            {
+                void Noop(FlagValueChangedEvent _) { }
+                tracker.Subscribe(Noop);
+                tracker.Subscribe("f", Noop);
+                tracker.Unsubscribe(Noop);
+                tracker.Unsubscribe("f", Noop);
+            }
+        }, TestContext.Current.CancellationToken);
+
+        var ex = Record.Exception(() =>
+        {
+            for (var i = 0; i < 20000; i++)
+            {
+                store.Upsert(Flag("f", i.ToString()));
+            }
+        });
+
+        Volatile.Write(ref stop, true);
+        await churn;
+
+        Assert.Null(ex);
+    }
 }

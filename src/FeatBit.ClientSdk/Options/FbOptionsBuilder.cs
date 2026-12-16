@@ -1,4 +1,5 @@
 using System;
+using FeatBit.Sdk.Client.Internal;
 using FeatBit.Sdk.Client.Model;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,6 +19,7 @@ namespace FeatBit.Sdk.Client.Options
         private TimeSpan _retryInitialDelay;
         private TimeSpan _retryMaxDelay;
         private bool _failFastOnUnauthorized;
+        private bool _retryConfigured;
 
         public FbOptionsBuilder() : this(string.Empty)
         {
@@ -45,14 +47,27 @@ namespace FeatBit.Sdk.Client.Options
         public FbOptions Build()
         {
             return new FbOptions(_offline, _bootstrap, _secret, _dataSyncMode, _pollingUri, _pollingInterval, _eventUri,
-                _loggerFactory, _retryInitialDelay, _retryMaxDelay, _failFastOnUnauthorized);
+                _loggerFactory, _retryInitialDelay, _retryMaxDelay, _retryConfigured, _failFastOnUnauthorized);
         }
 
+        /// <param name="pollingUri">the base URI of the evaluation server; a path without a trailing slash is
+        /// treated as if it had one</param>
+        /// <param name="pollingInterval">how often to poll; must be greater than zero</param>
         public FbOptionsBuilder Polling(Uri pollingUri, TimeSpan? pollingInterval = null)
         {
+            if (pollingUri == null)
+            {
+                throw new ArgumentNullException(nameof(pollingUri));
+            }
+
+            if (pollingInterval.HasValue && pollingInterval.Value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(pollingInterval), "must be greater than zero");
+            }
+
             _dataSyncMode = DataSyncMode.Polling;
 
-            _pollingUri = pollingUri;
+            _pollingUri = pollingUri.WithTrailingSlash();
             if (pollingInterval.HasValue)
             {
                 _pollingInterval = pollingInterval.Value;
@@ -64,6 +79,10 @@ namespace FeatBit.Sdk.Client.Options
         /// <summary>
         /// Configures the exponential backoff applied after consecutive failed polls.
         /// </summary>
+        /// <remarks>
+        /// Without this call the delays are 2 seconds and 5 minutes, but never more than the polling interval, so a
+        /// failed poll is not retried later than it would be without backoff. Values given here are used as they are.
+        /// </remarks>
         /// <param name="initialDelay">the delay before the first retry; doubles on each consecutive failure</param>
         /// <param name="maxDelay">the upper bound of the delay</param>
         public FbOptionsBuilder PollingRetry(TimeSpan initialDelay, TimeSpan maxDelay)
@@ -80,6 +99,7 @@ namespace FeatBit.Sdk.Client.Options
 
             _retryInitialDelay = initialDelay;
             _retryMaxDelay = maxDelay;
+            _retryConfigured = true;
             return this;
         }
 
@@ -93,11 +113,19 @@ namespace FeatBit.Sdk.Client.Options
             return this;
         }
 
+        /// <param name="eventUri">the base URI of the event endpoint; a path without a trailing slash is
+        /// treated as if it had one</param>
         public FbOptionsBuilder Event(Uri eventUri)
         {
-            _eventUri = eventUri;
+            if (eventUri == null)
+            {
+                throw new ArgumentNullException(nameof(eventUri));
+            }
+
+            _eventUri = eventUri.WithTrailingSlash();
             return this;
         }
+
 
         public FbOptionsBuilder Offline(bool offline)
         {

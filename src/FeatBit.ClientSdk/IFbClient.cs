@@ -16,6 +16,10 @@ namespace FeatBit.Sdk.Client
         /// <remarks>
         /// This stays true if later syncs fail; the client then keeps evaluating against the last known data.
         /// Use <see cref="DataSyncStatus"/> to detect that the data is no longer being updated.
+        /// For online clients, <see cref="IdentifyAsync(FbUser, TimeSpan?)"/> starts over: flag values depend on the
+        /// user, so this is false again until the new user's first sync succeeds. Without bootstrap flags,
+        /// evaluations return their default values in the meantime; with bootstrap flags they keep using the stored
+        /// flags, which may be the previous user's values. Offline clients stay initialized.
         /// </remarks>
         /// <value>true if the client is ready</value>
         bool Initialized { get; }
