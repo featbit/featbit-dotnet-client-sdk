@@ -71,8 +71,6 @@ namespace FeatBit.Sdk.Client.DataSynchronizer
 
         public event EventHandler<DataSyncStatusChangedEventArgs> StatusChanged;
 
-        /// <param name="secretVerified">true if the client's secret has already synced successfully (for example
-        /// before <c>IdentifyAsync</c> replaced the synchronizer), so a 401 is never treated as a wrong secret.</param>
         public PollingDataSynchronizer(FbOptions options, FbUser user, IMemoryStore store, bool secretVerified = false)
             : this(options, user, store, new GetUserFlags(options, user), secretVerified)
         {

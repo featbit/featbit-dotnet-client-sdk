@@ -439,6 +439,7 @@ public class FbClientDataSyncTests
     [Fact]
     public async Task FlagChangeEventsStayInWriteOrder()
     {
+        var cancellationToken = TestContext.Current.CancellationToken;
         var store = new FeatBit.Sdk.Client.Store.DefaultMemoryStore(Array.Empty<FeatureFlag>());
         var seen = new List<string>();
         var entered = new ManualResetEventSlim();
@@ -449,13 +450,13 @@ public class FbClientDataSyncTests
             if (e.NewValue == "old")
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(5));
+                release.Wait(TimeSpan.FromSeconds(5), cancellationToken);
             }
         };
 
         store.Commit(new FeatureFlag { Id = "f", Variation = "old" });
-        var first = Task.Run(store.Notify);
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        var first = Task.Run(store.Notify, cancellationToken);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5), cancellationToken));
 
         // a newer write is announced by the thread already delivering, after the older one
         store.Commit(new FeatureFlag { Id = "f", Variation = "new" });
